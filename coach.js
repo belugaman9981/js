@@ -25,15 +25,18 @@
       "min-width:230px;pointer-events:none;display:none";
     document.documentElement.append(box);
 
-    // Auto-drive toggle: Alt+A (the game's own P key also works)
+    // Auto-drive toggle: press I (the game's own P key also works)
     let autoOn = false;
     addEventListener("keydown", (e) => {
-      if (e.altKey && e.code === "KeyA") {
-        const a = window.__apx;
-        if (a.mp && a.mp.racing) return; // never in multiplayer rooms
-        autoOn = !autoOn;
-        a.auto(autoOn);
-      }
+      if (e.code !== "KeyI" || e.repeat) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return; // typing
+      const a = window.__apx;
+      if (a.state !== "drive" && a.state !== "grid") return;
+      if (a.mp && a.mp.racing) return; // never in multiplayer rooms
+      autoOn = !autoOn;
+      a.auto(autoOn);
     });
 
     const bar = (v, col) =>
@@ -81,7 +84,7 @@
       const col = diff > 8 ? "#ff4a4a" : diff < -15 ? "#ffd21a" : "#4aff7a";
 
       box.innerHTML =
-        `<div style="opacity:.7;font-size:11px">LAP COACH · Alt+A or P = auto-drive</div>` +
+        `<div style="opacity:.7;font-size:11px">LAP COACH · I or P = auto-drive</div>` +
         `Speed <b>${Math.round(kmh)}</b> / ideal <b style="color:${col}">${Math.round(ideal)}</b> km/h` +
         bar(kmh / 360, col) +
         `Throttle` + bar(c.thr || 0, "#4aff7a") +
