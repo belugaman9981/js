@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Browser GP Lap Coach",
-  "version": "1.0",
-  "description": "Auto-drive demo and braking/speed coach overlay for solo practice.",
+  "version": "1.1",
+  "description": "Auto-drive toggle and braking/speed coach overlay for solo practice.",
   "content_scripts": [
     {
       "matches": ["https://browsergp.com/*", "https://www.browsergp.com/*"],
