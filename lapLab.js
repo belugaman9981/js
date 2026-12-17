@@ -48,11 +48,12 @@
     const a = api();
     if (b.dataset.a === "min") { st.min = !st.min; box.classList.toggle("min", st.min); b.textContent = st.min ? "+" : "–"; }
     if (b.dataset.a === "pilot" && a) {
-      if (a.mp && a.mp.racing) st.note = "Not available in multiplayer rooms.";
-      else {
-        st.pilot = !st.pilot;
-        if (st.pilot && autoOn()) a.auto(false);
-        st.note = st.pilot ? "Counted auto is on: laps are recorded like your own." : "";
+      if (st.pilot) { st.pilot = false; st.note = ""; }
+      else if (permit(a)) {
+        st.pilot = true;
+        if (autoOn()) a.auto(false);
+        st.note = "Counted auto is on: laps are recorded like your own.";
+        announce(a);
       }
     }
     if (b.dataset.a === "exp") {
@@ -63,11 +64,33 @@
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
     if (b.dataset.a === "auto" && a) {
-      if (a.mp && a.mp.racing) st.note = "Auto drive stays off in multiplayer rooms.";
-      else { a.auto(!autoOn()); st.note = ""; }
+      if (autoOn()) { a.auto(false); st.note = ""; }
+      else if (permit(a)) { a.auto(true); st.note = ""; announce(a); }
     }
     b.blur();
   });
+
+  // Multiplayer rule: only in a private, invite-only room, after you confirm that
+  // everyone in it knows and agrees. Never in public rooms, Quick Match or spectating.
+  const inRoom = (a) => !!(a && a.mp && a.mp.racing);
+  function allowed(a) {
+    if (!inRoom(a)) return true;
+    const m = a.mp;
+    return !m.open && !m.sched && !m.watching && st.okRoom === m.room;
+  }
+  function permit(a) {
+    if (!inRoom(a)) return true;
+    const m = a.mp;
+    if (m.open || m.sched || m.watching) { st.note = "Only in private invite-only rooms, never in public rooms, Quick Match or spectating."; return false; }
+    if (st.okRoom === m.room) return true;
+    if (confirm("This is a private room. Turn on a bot driver here?\n\nOnly do this if everyone in the room knows and agrees.")) { st.okRoom = m.room; return true; }
+    st.note = "Cancelled."; return false;
+  }
+  function announce(a) {
+    if (!inRoom(a) || st.said === a.mp.room) return;
+    st.said = a.mp.room;
+    try { a.mp.ws.send(JSON.stringify({ t: "chat", text: "I turned on a bot driver (Lap Lab). Tell me if you object." })); } catch {}
+  }
 
   function refAt(rec, s) {
     const x = rec.ts, y = rec.tt;
@@ -89,7 +112,7 @@
       const a = api();
       try {
         const G = a && a.S;
-        if (st.pilot && !Y && G && G.line && a.state === "drive" && !(a.mp && a.mp.racing) && !autoOn()) {
+        if (st.pilot && !Y && G && G.line && a.state === "drive" && allowed(a) && !autoOn()) {
           if (G.rivals && !G.rivals.guest) G.rivals.guest = { car: G.car, off: 0, want: 0, cap: Infinity };
           const o = st.inp; o.help = null;
           tc.autoInput(G.line.v, o, 1, G.line, G.rivals ? G.rivals.guest : null);
@@ -134,9 +157,14 @@
     try { D = a && a.S; } catch {}
     if (!D || !D.car || !D.T) return;
     patch(D);
+    if ((autoOn() || st.pilot) && !allowed(a)) {
+      if (autoOn()) a.auto(false);
+      st.pilot = false;
+      st.note = "Turned off: not a private room you approved.";
+    }
     if (a.state === "grid") { st.prevS = null; st.lapStart = null; return; }
     if (a.state !== "drive") return;
-    const car = D.car, s = car.s, L = D.T.len, auto = autoOn() || (st.pilot && !(a.mp && a.mp.racing));
+    const car = D.car, s = car.s, L = D.T.len, auto = autoOn() || (st.pilot && allowed(a));
     try { st.cid = D.c.id; } catch {}
     if (st.prevS != null && st.prevS > L * 0.75 && s < L * 0.25 && car.vx > 0) {
       if (st.lapStart != null) finishLap(a, D, now);
