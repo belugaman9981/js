@@ -18,7 +18,7 @@
   const css = document.createElement("style");
   css.textContent = `
   #lapLab{position:fixed;top:12px;right:12px;z-index:99999;width:318px;font:12px/1.35 system-ui,sans-serif;color:#eee;background:rgba(14,16,22,.88);border:1px solid #333a48;border-radius:8px;padding:8px 10px;backdrop-filter:blur(6px)}
-  #lapLab .h{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+  #lapLab .h{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
   #lapLab .h b{flex:1;font-size:13px}
   #lapLab button{background:#232836;color:#eee;border:1px solid #3b4254;border-radius:5px;padding:3px 8px;font:inherit;cursor:pointer}
   #lapLab button.on{background:#1f6f3d;border-color:#2f9d58}
@@ -33,9 +33,21 @@
   #lapLab.min .b{display:none}`;
   document.head.append(css);
 
+  // Hides the on-screen "Auto drive is on" label (your screen only). Uses CSS, so the game keeps working normally.
+  st.hideTag = db.hideTag !== false;
+  function applyTag() {
+    let el = document.getElementById("lapLabHideTag");
+    if (st.hideTag && !el) {
+      el = document.createElement("style"); el.id = "lapLabHideTag";
+      el.textContent = "#autoTag{visibility:hidden !important}";
+      document.head.append(el);
+    } else if (!st.hideTag && el) el.remove();
+  }
+  applyTag();
+
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -56,6 +68,7 @@
         announce(a);
       }
     }
+    if (b.dataset.a === "tag") { st.hideTag = !st.hideTag; db.hideTag = st.hideTag; save(db); applyTag(); }
     if (b.dataset.a === "exp") {
       const head = "date,circuit,who,clean,time,s1,s2,s3";
       const rows = db.log.map((r) => [new Date(r.at).toISOString(), r.circuit, r.kind, r.clean ? 1 : 0, r.time.toFixed(3), ...(r.sec || [null, null, null]).map((x) => x == null ? "" : x.toFixed(3))].join(","));
@@ -116,9 +129,10 @@
           if (G.rivals && !G.rivals.guest) G.rivals.guest = { car: G.car, off: 0, want: 0, cap: Infinity };
           const o = st.inp; o.help = null;
           tc.autoInput(G.line.v, o, 1, G.line, G.rivals ? G.rivals.guest : null);
+          st.hits = (st.hits || 0) + 1;
           return orig.call(this, o, Y);
         }
-      } catch (e) {}
+      } catch (e) { st.err = String((e && e.message) || e); }
       return orig.call(this, W, Y);
     };
   }
@@ -166,6 +180,10 @@
     if (a.state !== "drive") return;
     const car = D.car, s = car.s, L = D.T.len, auto = autoOn() || (st.pilot && allowed(a));
     try { st.cid = D.c.id; } catch {}
+    if (st.pilot && allowed(a) && !autoOn() && !a.after) {
+      if (st.lastHit !== st.hits) { st.lastHit = st.hits; st.lastHitAt = now; }
+      else if (now - (st.lastHitAt || (st.lastHitAt = now)) > 2000) st.note = "Counted auto is on but isn't driving" + (st.err ? " (" + st.err + ")" : "") + ". Tell me this message.";
+    } else st.lastHitAt = 0;
     if (st.prevS != null && st.prevS > L * 0.75 && s < L * 0.25 && car.vx > 0) {
       if (st.lapStart != null) finishLap(a, D, now);
       startLap(now);
@@ -189,6 +207,7 @@
     const btn = box.querySelector('[data-a="auto"]');
     btn.textContent = "Auto drive: " + (on ? "on" : "off"); btn.classList.toggle("on", on);
     const pb = box.querySelector('[data-a="pilot"]'); pb.textContent = "Counted auto: " + (st.pilot ? "on" : "off"); pb.classList.toggle("on", st.pilot);
+    box.querySelector('[data-a="tag"]').textContent = "Hide tag: " + (st.hideTag ? "on" : "off");
     const d = box.querySelector(".d");
     d.textContent = st.delta == null ? "" : sg(st.delta);
     d.className = "d " + (st.delta == null ? "" : st.delta > 0 ? "up" : "down");
