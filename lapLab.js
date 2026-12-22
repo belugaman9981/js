@@ -30,6 +30,7 @@
   #lapLab th:first-child,#lapLab td:first-child,#lapLab th:nth-child(2),#lapLab td:nth-child(2){text-align:left}
   #lapLab .sum{margin:6px 0 4px;color:#cfd5e3}
   #lapLab .note{color:#e8c46a;min-height:14px}
+  #lapLab .dbg{color:#6f778a;font-size:10px;margin-top:4px}
   #lapLab.min .b{display:none}`;
   document.head.append(css);
 
@@ -47,8 +48,8 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="tag">Hide tag: on</button></div>
-  <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div></div>`;
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.2.4</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="tag">Hide tag: on</button></div>
+  <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
 
@@ -226,5 +227,12 @@
     box.querySelector(".note").textContent = st.note || (st.laps.some((r) => r.kind === "manual" && !r.clean) ? "You* = lap with a reset or off-track, not used for comparing" : "");
   }
   setInterval(render, 120);
+  setInterval(() => {
+    let t = "";
+    const a = api();
+    if (!a) t = "game hook not found (window.__apx is missing)";
+    else try { t = "state " + a.state + " · " + Math.round(a.car.vx * 3.6) + " km/h · bot steps " + (st.hits || 0) + (st.err ? " · error: " + st.err : ""); } catch (e) { t = "hook error: " + ((e && e.message) || e); }
+    const el = box.querySelector(".dbg"); if (el) el.textContent = t;
+  }, 300);
   render();
 })();
