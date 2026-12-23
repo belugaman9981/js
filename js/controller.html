@@ -32,6 +32,7 @@ label{display:block;margin:14px 0}input[type=range]{width:100%}
 <label>Softer centre <output></output>%<input type="range" id="expo" min="0" max="100" value="30"></label>
 <label>Pedal tilt for 100% <output></output>°<input type="range" id="travel" min="10" max="45" value="25"></label>
 <label>Pedal dead zone <output></output>°<input type="range" id="pdz" min="0" max="15" value="4"></label>
+<label><input type="checkbox" id="click" checked> Click at centre</label>
 <label><input type="checkbox" id="touch"> Touch pedals instead of tilt</label>
 <label><input type="checkbox" id="flip"> Reverse steering</label>
 <button>Done</button></form></dialog>
@@ -39,6 +40,19 @@ label{display:block;margin:14px 0}input[type=range]{width:100%}
 const $=id=>document.getElementById(id),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),deg=180/Math.PI;
 let on=false,up=null,base=null,seen=0,wake=null;const held=new Set();
 const say=t=>$('status').textContent=t;
+
+// Short click when the wheel comes back to 0 degrees
+let audio,away=0;
+function centreClick(d){
+  if(Math.abs(d)>4){away=Math.sign(d);return}
+  if(!away||(Math.abs(d)>1&&Math.sign(d)===away))return;
+  away=0;
+  if(!$('click').checked||!audio)return;
+  const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;
+  o.type='square';o.frequency.value=1500;
+  g.gain.setValueAtTime(.3,t);g.gain.exponentialRampToValueAtTime(.001,t+.03);
+  o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.03);
+}
 
 // Settings, remembered between visits
 for(const el of document.querySelectorAll('dialog input')){
@@ -61,9 +75,10 @@ function sensor(e){
 }
 $('start').onclick=async()=>{
   try{
+    audio=new (window.AudioContext||window.webkitAudioContext)();audio.resume();
     if(window.DeviceOrientationEvent?.requestPermission&&await DeviceOrientationEvent.requestPermission()!=='granted')return say('Motion denied. Close the tab, reopen and allow it.');
     addEventListener('deviceorientation',sensor);on=true;base=null;say('Waiting for motion');
-    $('start').textContent='Pause';$('start').onclick=()=>{on=!on;$('start').textContent=on?'Pause':'Resume';say(on?'Driving':'Paused')};
+    $('start').textContent='Pause';$('start').onclick=()=>{on=!on;audio.resume();$('start').textContent=on?'Pause':'Resume';say(on?'Driving':'Paused')};
     wake=await navigator.wakeLock?.request('screen');
   }catch(e){say('Problem: '+e.message)}
 };
@@ -83,6 +98,7 @@ function read(){
   v.buttons=[...held];
   const fresh=base&&performance.now()-seen<500,touch=$('touch').checked;
   if(fresh){
+    centreClick(up.roll-base.roll);
     let s=curve(up.roll-base.roll,+$('sdz').value,+$('lock').value);
     const k=$('expo').value/100;s=(1-k)*s+k*s**3;
     v.steer=$('flip').checked?-s:s;
