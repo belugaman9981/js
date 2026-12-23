@@ -83,17 +83,27 @@ function onOrientation(e){
 function dead(v,d){return Math.abs(v)<=d?0:Math.sign(v)*(Math.abs(v)-d);}
 function update(){
   const sd=+$('sd').value,pd=+$('pd').value,mx=+$('max').value;
-  const x=dead(latestGamma-baseGamma,sd), y=dead(latestBeta-baseBeta,pd);
-  const steering=clamp(x/(mx-sd),-1,1);
-  // Positive beta is generally top edge tilted toward user; negative beta is top edge tilted away.
-  const forward=clamp((-y)/(mx-pd),0,1), backward=clamp(y/(mx-pd),0,1);
+
+  // Corrected for this iPad's landscape orientation:
+  // beta = left/right steering; gamma = forward/back pedals.
+  const steeringTilt=dead(latestBeta-baseBeta,sd);
+  const pedalTilt=dead(latestGamma-baseGamma,pd);
+
+  const steering=clamp(steeringTilt/(mx-sd),-1,1);
+  // Forward = throttle; backward = brake.
+  // This sign matches the previous test where left tilt triggered throttle
+  // and right tilt triggered brake, now reassigned to forward/back tilt.
+  const forward=clamp((-pedalTilt)/(mx-pd),0,1);
+  const backward=clamp(pedalTilt/(mx-pd),0,1);
+
   const keys={left:steering<-.16,right:steering>.16,throttle:forward>.12,brake:backward>.12};
   $('steerVal').textContent=(steering*100).toFixed(0);
   $('throttleVal').textContent=Math.round(forward*100)+'%';
   $('brakeVal').textContent=Math.round(backward*100)+'%';
   $('steerBar').style.width=Math.abs(steering)*100+'%';
   $('steerBar').style.marginLeft=steering<0?(50-Math.abs(steering)*50)+'%':'50%';
-  $('throttleBar').style.width=forward*100+'%';$('brakeBar').style.width=backward*100+'%';
+  $('throttleBar').style.width=forward*100+'%';
+  $('brakeBar').style.width=backward*100+'%';
   $('pad').textContent=`Tilt: beta ${latestBeta.toFixed(1)}°, gamma ${latestGamma.toFixed(1)}°`;
   if(!sending){sending=true;send(keys).finally(()=>sending=false);}
 }

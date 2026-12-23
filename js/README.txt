@@ -11,3 +11,10 @@ iPadOS 26 HTTPS setup
 9. Open the printed https://PC-IP:8765 address in Safari, tap Enable motion, allow access, hold the iPad level at your driving angle, then tap Calibrate.
 
 Keep both devices on the same Wi-Fi and keep the server running. Only install the rootCA.pem created by your own PC for this project.
+
+AXIS MAPPING UPDATE
+The controller page has been corrected for the reported iPad landscape orientation:
+- Tilt left/right = steering
+- Tilt forward = throttle
+- Tilt backward = brake
+After replacing the project files, refresh Safari and tap Calibrate again.
