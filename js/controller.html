@@ -90,11 +90,10 @@ function update(){
   const pedalTilt=dead(latestGamma-baseGamma,pd);
 
   const steering=clamp(steeringTilt/(mx-sd),-1,1);
-  // Forward = throttle; backward = brake.
-  // This sign matches the previous test where left tilt triggered throttle
-  // and right tilt triggered brake, now reassigned to forward/back tilt.
-  const forward=clamp((-pedalTilt)/(mx-pd),0,1);
-  const backward=clamp(pedalTilt/(mx-pd),0,1);
+  // Forward = throttle; backward = brake. Invert the pedal axis so
+  // tilting the iPad's top edge away from the user presses W.
+  const forward=clamp(pedalTilt/(mx-pd),0,1);
+  const backward=clamp((-pedalTilt)/(mx-pd),0,1);
 
   const keys={left:steering<-.16,right:steering>.16,throttle:forward>.12,brake:backward>.12};
   $('steerVal').textContent=(steering*100).toFixed(0);
