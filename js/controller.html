@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>BrowserGP Tilt Controller</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#101318;color:#f4f5f7;min-height:100vh;display:flex;justify-content:center}
+main{width:min(760px,100%);padding:22px;display:flex;flex-direction:column;gap:16px}
+h1{font-size:24px;margin:0} p{color:#b9c0ca;margin:0;line-height:1.4}
+.panel{background:#1b2028;border:1px solid #343c48;border-radius:16px;padding:16px}
+button{border:0;border-radius:12px;padding:14px 18px;font-size:16px;font-weight:700;background:#4b83f5;color:white}
+button.secondary{background:#343d4b}
+button:disabled{opacity:.5}
+.status{display:flex;align-items:center;gap:9px}
+.dot{width:10px;height:10px;border-radius:50%;background:#e0a33b}
+.dot.ok{background:#45c486}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.meter{height:12px;background:#343c48;border-radius:10px;overflow:hidden;margin-top:8px}
+.fill{height:100%;width:0;background:#4b83f5;transition:width .05s}
+.big{font-size:28px;font-weight:750;font-variant-numeric:tabular-nums}
+small{color:#aab2bf}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+input[type=range]{width:100%}
+#pad{height:150px;display:grid;place-items:center;border:1px dashed #566171;border-radius:14px;color:#aeb8c6}
+</style>
+</head>
+<body>
+<main>
+  <h1>🏎️ BrowserGP Tilt Controller</h1>
+  <p>Hold the iPad in landscape. Tilt left/right to steer, top edge forward to accelerate, and toward you to brake.</p>
+  <section class="panel status"><span id="dot" class="dot"></span><strong id="status">Not connected</strong><span style="margin-left:auto" id="server">PC link: checking…</span></section>
+  <section class="panel">
+    <div class="row"><strong>1. Motion permission</strong><button id="start">Enable motion</button></div>
+    <p style="margin-top:10px">On iPad, tap Enable motion and allow access if Safari asks.</p>
+    <div class="row" style="margin-top:16px"><strong>2. Set neutral position</strong><button class="secondary" id="calibrate">Calibrate</button></div>
+    <p style="margin-top:8px">Hold the iPad at your normal driving angle, then tap Calibrate.</p>
+  </section>
+  <section class="panel">
+    <div class="row"><strong>Steering</strong><span class="big" id="steerVal">0</span></div><div class="meter"><div id="steerBar" class="fill"></div></div>
+    <div class="row" style="margin-top:16px"><strong>Throttle</strong><span class="big" id="throttleVal">0%</span></div><div class="meter"><div id="throttleBar" class="fill"></div></div>
+    <div class="row" style="margin-top:16px"><strong>Brake</strong><span class="big" id="brakeVal">0%</span></div><div class="meter"><div id="brakeBar" class="fill"></div></div>
+  </section>
+  <section class="panel">
+    <strong>Dead zones / sensitivity</strong>
+    <p style="margin-top:8px">Increase the dead zone if the car moves while the iPad is level.</p>
+    <label>Steering dead zone: <b id="sdText">8°</b><input id="sd" type="range" min="2" max="20" value="8"></label>
+    <label>Pedal dead zone: <b id="pdText">8°</b><input id="pd" type="range" min="2" max="20" value="8"></label>
+    <label>Maximum tilt: <b id="maxText">35°</b><input id="max" type="range" min="15" max="60" value="35"></label>
+  </section>
+  <div id="pad">Waiting for iPad motion…</div>
+  <p><small>Keep this page open. On the PC, click the BrowserGP game window after connecting so it receives W/A/S/D. Keyboard controls: W accelerate, S brake, A/D steer.</small></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let active=false, baseBeta=0, baseGamma=0, latestBeta=0, latestGamma=0, calibrated=false, sending=false;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function setStatus(msg,ok=false){$('status').textContent=msg;$('dot').className='dot'+(ok?' ok':'');}
+async function send(keys){
+  try{await fetch('/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(keys)});}
+  catch(e){setStatus('PC connection lost');}
+}
+function release(){send({left:false,right:false,throttle:false,brake:false});}
+async function motionPermission(){
+  try {
+    if(typeof DeviceOrientationEvent==='undefined'){setStatus('Motion sensors unavailable');return;}
+    if(typeof DeviceOrientationEvent.requestPermission==='function'){
+      const p=await DeviceOrientationEvent.requestPermission();
+      if(p!=='granted'){setStatus('Motion permission denied');return;}
+    }
+    window.addEventListener('deviceorientation',onOrientation,true);
+    active=true;setStatus('Motion active — calibrate your iPad',true);
+  } catch(e){setStatus('Could not enable motion: '+e.message);}
+}
+function onOrientation(e){
+  if(e.beta===null||e.gamma===null)return;
+  latestBeta=e.beta;latestGamma=e.gamma;
+  if(!calibrated){$('pad').textContent='Motion detected. Hold your normal position and tap Calibrate.';return;}
+  update();
+}
+function dead(v,d){return Math.abs(v)<=d?0:Math.sign(v)*(Math.abs(v)-d);}
+function update(){
+  const sd=+$('sd').value,pd=+$('pd').value,mx=+$('max').value;
+  const x=dead(latestGamma-baseGamma,sd), y=dead(latestBeta-baseBeta,pd);
+  const steering=clamp(x/(mx-sd),-1,1);
+  // Positive beta is generally top edge tilted toward user; negative beta is top edge tilted away.
+  const forward=clamp((-y)/(mx-pd),0,1), backward=clamp(y/(mx-pd),0,1);
+  const keys={left:steering<-.16,right:steering>.16,throttle:forward>.12,brake:backward>.12};
+  $('steerVal').textContent=(steering*100).toFixed(0);
+  $('throttleVal').textContent=Math.round(forward*100)+'%';
+  $('brakeVal').textContent=Math.round(backward*100)+'%';
+  $('steerBar').style.width=Math.abs(steering)*100+'%';
+  $('steerBar').style.marginLeft=steering<0?(50-Math.abs(steering)*50)+'%':'50%';
+  $('throttleBar').style.width=forward*100+'%';$('brakeBar').style.width=backward*100+'%';
+  $('pad').textContent=`Tilt: beta ${latestBeta.toFixed(1)}°, gamma ${latestGamma.toFixed(1)}°`;
+  if(!sending){sending=true;send(keys).finally(()=>sending=false);}
+}
+$('start').onclick=motionPermission;
+$('calibrate').onclick=()=>{if(!active){setStatus('Enable motion first');return;}baseBeta=latestBeta;baseGamma=latestGamma;calibrated=true;setStatus('Calibrated — ready to drive',true);update();};
+for(const id of ['sd','pd','max'])$(id).oninput=()=>{$(id+'Text').textContent=$ (id).value+'°';};
+fetch('/health').then(()=>{$('server').textContent='PC link: connected';}).catch(()=>{$('server').textContent='PC link: offline';});
+window.addEventListener('pagehide',release);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)release();});
+</script>
+</body>
+</html>
