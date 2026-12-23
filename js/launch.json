@@ -1,0 +1,11 @@
+{
+  "version": "0.2.0",
+  "configurations": [{
+    "name": "BrowserGP Tilt Controller (HTTPS)",
+    "type": "debugpy",
+    "request": "launch",
+    "program": "${workspaceFolder}/server.py",
+    "console": "integratedTerminal",
+    "cwd": "${workspaceFolder}"
+  }]
+}

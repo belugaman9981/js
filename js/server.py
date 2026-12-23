@@ -1,55 +1,87 @@
-import json, socket, ssl
+import json, math, socket, ssl, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from pynput.keyboard import Controller
+import vgamepad as vg
 
 ROOT = Path(__file__).resolve().parent
-keyboard = Controller()
-pressed = set()
-KEYS = {"left":"a", "right":"d", "throttle":"w", "brake":"s"}
+TIMEOUT = 0.3  # release everything if the iPad goes quiet this long
+pad = vg.VX360Gamepad()
+lock = threading.Lock()
+last_input = 0.0
+B = vg.XUSB_BUTTON
+BUTTONS = {"down": B.XUSB_GAMEPAD_LEFT_SHOULDER, "up": B.XUSB_GAMEPAD_RIGHT_SHOULDER,
+           "a": B.XUSB_GAMEPAD_A, "b": B.XUSB_GAMEPAD_B, "start": B.XUSB_GAMEPAD_START}
+
+def num(data, key, lo):
+    v = float(data.get(key, 0))
+    return max(lo, min(1.0, v)) if math.isfinite(v) else 0.0
+
+def apply(data):
+    steer, gas, brake = num(data, "steer", -1.0), num(data, "throttle", 0.0), num(data, "brake", 0.0)
+    held = data.get("buttons", [])
+    # Stick axes are signed 16-bit: 0 is centre.
+    pad.left_joystick(x_value=round(steer * 32767), y_value=0)
+    pad.right_trigger(value=round(gas * 255))
+    pad.left_trigger(value=round(brake * 255))
+    for name, button in BUTTONS.items():
+        (pad.press_button if name in held else pad.release_button)(button=button)
+    pad.update()
+
+def watchdog():
+    global last_input
+    while True:
+        time.sleep(0.05)
+        with lock:
+            if last_input and time.monotonic() - last_input > TIMEOUT:
+                pad.reset(); pad.update(); last_input = 0.0
+                print("iPad quiet: controls released")
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"      # reuse one connection, no TLS handshake per input
+    disable_nagle_algorithm = True
+    timeout = 30
     def log_message(self, *args): pass
+    def reply(self, code, body=b"", kind="text/plain"):
+        self.send_response(code)
+        if code != 204:
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
     def do_GET(self):
         if self.path in ("/", "/index.html"):
-            data = (ROOT / "controller.html").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        elif self.path == "/health":
-            self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
-        else: self.send_error(404)
+            self.reply(200, (ROOT / "controller.html").read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/health": self.reply(200, b"ok")
+        else: self.reply(404)
     def do_POST(self):
-        global pressed
-        if self.path != "/input": self.send_error(404); return
+        global last_input
         try:
             n = int(self.headers.get("Content-Length", "0"))
+            if self.path != "/input" or not 0 < n <= 1024 or self.headers.get("Content-Type") != "application/json":
+                raise ValueError("bad request")
             data = json.loads(self.rfile.read(n))
-            wanted = {k for k in KEYS if data.get(k) is True}
-            for k in pressed - wanted: keyboard.release(KEYS[k])
-            for k in wanted - pressed: keyboard.press(KEYS[k])
-            pressed = wanted
-            self.send_response(204); self.end_headers()
-        except Exception as e:
-            self.send_error(400, str(e))
+            with lock:
+                apply(data); last_input = time.monotonic()
+            self.reply(204)
+        except (ValueError, TypeError, AttributeError):
+            self.close_connection = True
+            self.reply(400)
 
 if __name__ == "__main__":
-    cert, key = ROOT/"cert.pem", ROOT/"key.pem"
-    if not cert.exists() or not key.exists():
-        raise SystemExit("Run setup_https.ps1 first to create HTTPS certificates.")
+    cert, key = ROOT / "cert.pem", ROOT / "key.pem"
+    if not cert.exists() or not key.exists(): raise SystemExit("Run setup_https.ps1 first to create HTTPS certificates.")
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]
+    try: s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]
+    except OSError: ip = "<your PC's IP>"
     finally: s.close()
     server = ThreadingHTTPServer(("0.0.0.0", 8765), Handler)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(str(cert), str(key))
-    server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    print(f"\nOpen on iPad: https://{ip}:8765\nKeep this terminal open. Ctrl+C to stop.")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    threading.Thread(target=watchdog, daemon=True).start()
+    print(f"\nOpen on iPad: https://{ip}:8765\nVirtual Xbox controller active. Ctrl+C to stop.")
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally:
-        for k in pressed: keyboard.release(KEYS[k])
+        with lock: pad.reset(); pad.update()
         server.server_close()
