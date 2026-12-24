@@ -4,7 +4,7 @@ from pathlib import Path
 import vgamepad as vg
 
 ROOT = Path(__file__).resolve().parent
-TIMEOUT = 0.3  # release everything if the iPad goes quiet this long
+TIMEOUT = 0.6  # release everything if the iPad goes quiet this long
 pad = vg.VX360Gamepad()
 lock = threading.Lock()
 last_input = 0.0
