@@ -120,7 +120,7 @@ let online=true;
 async function loop(){
   const t=performance.now(),v=read();draw(v);
   try{
-    const r=await fetch('/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(v),signal:AbortSignal.timeout?.(500)});
+    const r=await fetch('/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(v),signal:AbortSignal.timeout?.(2000)});
     if(!r.ok)throw 0;
     if(!online){online=true;say(on?'Driving':'PC connected')}
   }catch{online=false;say('PC connection lost, retrying')}
