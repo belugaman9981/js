@@ -1,6 +1,9 @@
-import json, math, socket, ssl, sys, threading, time
+import io, json, math, secrets, socket, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+import mss
+from PIL import Image
 import vgamepad as vg
 
 ROOT = Path(__file__).resolve().parent
@@ -8,6 +11,19 @@ TIMEOUT = 0.6  # release everything if the iPad goes quiet this long
 pad = vg.VX360Gamepad()
 lock = threading.Lock()
 last_input = 0.0
+# Secret in the address, so others on the Wi-Fi can't watch your screen or drive.
+KEYFILE = ROOT / "key.txt"
+if not KEYFILE.exists(): KEYFILE.write_text(secrets.token_urlsafe(6))
+KEY = KEYFILE.read_text().strip()
+local = threading.local()
+
+def frame():
+    if not hasattr(local, "sct"): local.sct = mss.mss()
+    shot = local.sct.grab(local.sct.monitors[1])  # main monitor
+    img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    img.thumbnail((1180, 1180), Image.BILINEAR)
+    out = io.BytesIO(); img.save(out, "JPEG", quality=55)
+    return out.getvalue()
 B = vg.XUSB_BUTTON
 BUTTONS = {"down": B.XUSB_GAMEPAD_LEFT_SHOULDER, "up": B.XUSB_GAMEPAD_RIGHT_SHOULDER,
            "a": B.XUSB_GAMEPAD_A, "b": B.XUSB_GAMEPAD_B, "start": B.XUSB_GAMEPAD_START}
@@ -49,16 +65,23 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+    def allowed(self):
+        return parse_qs(urlsplit(self.path).query).get("k") == [KEY]
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        path = urlsplit(self.path).path
+        if path == "/frame":
+            if not self.allowed(): return self.reply(403)
+            try: self.reply(200, frame(), "image/jpeg")
+            except mss.exception.ScreenShotError: self.reply(503)
+        elif path in ("/", "/index.html"):
             self.reply(200, (ROOT / "controller.html").read_bytes(), "text/html; charset=utf-8")
-        elif self.path == "/health": self.reply(200, b"ok")
+        elif path == "/health": self.reply(200, b"ok")
         else: self.reply(404)
     def do_POST(self):
         global last_input
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            if self.path != "/input" or not 0 < n <= 1024 or self.headers.get("Content-Type") != "application/json":
+            if urlsplit(self.path).path != "/input" or not self.allowed() or not 0 < n <= 1024 or self.headers.get("Content-Type") != "application/json":
                 raise ValueError("bad request")
             data = json.loads(self.rfile.read(n))
             with lock:
@@ -85,7 +108,7 @@ if __name__ == "__main__":
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
     server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=watchdog, daemon=True).start()
-    print(f"\nOpen on iPad: https://{ip}:8765\nVirtual Xbox controller active. Ctrl+C to stop.")
+    print(f"\nOpen on iPad: https://{ip}:8765/?k={KEY}\nVirtual Xbox controller active. Ctrl+C to stop.")
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally:
