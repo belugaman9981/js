@@ -1,4 +1,4 @@
-import json, math, socket, ssl, threading, time
+import json, math, socket, ssl, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import vgamepad as vg
@@ -68,6 +68,12 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.reply(400)
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # The iPad dropping a connection is normal; still show real errors.
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, ssl.SSLError)):
+            super().handle_error(request, client_address)
+
 if __name__ == "__main__":
     cert, key = ROOT / "cert.pem", ROOT / "key.pem"
     if not cert.exists() or not key.exists(): raise SystemExit("Run setup_https.ps1 first to create HTTPS certificates.")
@@ -75,7 +81,7 @@ if __name__ == "__main__":
     try: s.connect(("8.8.8.8", 80)); ip = s.getsockname()[0]
     except OSError: ip = "<your PC's IP>"
     finally: s.close()
-    server = ThreadingHTTPServer(("0.0.0.0", 8765), Handler)
+    server = Server(("0.0.0.0", 8765), Handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert, key)
     server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=watchdog, daemon=True).start()
