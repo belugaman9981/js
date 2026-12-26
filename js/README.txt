@@ -2,7 +2,7 @@ IPAD VIRTUAL RACING GAMEPAD
 
 Setup (once): install ViGEmBus and reboot, run .\install_dependencies.ps1,
 then .\setup_https.ps1 if cert.pem/key.pem are missing.
-Run: py server.py, open the printed address on the iPad, tap Start driving
+Run: py server.py (the game screen on your main monitor is streamed to the iPad), open the printed address on the iPad, tap Start driving
 while holding it in your normal position.
 
 Controls: tilt like a wheel to steer; tip the top away for gas, toward you for brake.
