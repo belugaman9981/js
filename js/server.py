@@ -21,8 +21,8 @@ def frame():
     if not hasattr(local, "sct"): local.sct = mss.mss()
     shot = local.sct.grab(local.sct.monitors[1])  # main monitor
     img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-    img.thumbnail((1180, 1180), Image.BILINEAR)
-    out = io.BytesIO(); img.save(out, "JPEG", quality=55)
+    img.thumbnail((720, 720), Image.NEAREST)
+    out = io.BytesIO(); img.save(out, "JPEG", quality=35)
     return out.getvalue()
 B = vg.XUSB_BUTTON
 BUTTONS = {"down": B.XUSB_GAMEPAD_LEFT_SHOULDER, "up": B.XUSB_GAMEPAD_RIGHT_SHOULDER,
