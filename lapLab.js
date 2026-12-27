@@ -48,7 +48,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.2.5</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.2.6</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -82,6 +82,7 @@
     if (b.dataset.a === "min") { st.min = !st.min; box.classList.toggle("min", st.min); b.textContent = st.min ? "+" : "–"; }
     if (b.dataset.a === "pilot" && a) {
       if (st.pilot) { st.pilot = false; st.note = ""; }
+      else if (account() !== COUNTED_ACCOUNT) st.note = "Counted auto only works on the account \"" + COUNTED_ACCOUNT + "\".";
       else if (permit(a)) {
         st.pilot = true;
         if (autoOn() || st.want) setAuto(a, false);
@@ -100,13 +101,16 @@
     if (b.dataset.a === "auto") {
       if (!a) st.note = "The game hasn't loaded yet. Try again in a moment.";
       else if (autoShown(a)) { setAuto(a, false); st.note = ""; }
-      else if (permit(a)) { setAuto(a, true); st.note = live(a) ? "" : "Auto drive is ready: it takes over on the grid."; announce(a); }
+      else if (permit(a)) { st.pilot = false; setAuto(a, true); st.note = live(a) ? "" : "Auto drive is ready: it takes over on the grid."; announce(a); }
     }
     b.blur();
   });
 
   // Multiplayer rule: only in a private, invite-only room, after you confirm that
   // everyone in it knows and agrees. Never in public rooms, Quick Match or spectating.
+  // Counted auto is only for the account the game's creator agreed to (laps on it are meant not to count).
+  const COUNTED_ACCOUNT = "driver";
+  const account = () => { const el = $("menuPlayer"); return el ? el.textContent.trim() : ""; };
   const inRoom = (a) => !!(a && a.mp && a.mp.racing);
   function allowed(a) {
     if (!inRoom(a)) return true;
@@ -149,10 +153,11 @@
         const G = a && a.S;
         if (st.pilot && !Y && G && G.line && a.state === "drive" && allowed(a) && !autoOn()) {
           if (G.rivals && !G.rivals.guest) G.rivals.guest = { car: G.car, off: 0, want: 0, cap: Infinity };
-          const o = st.inp; o.help = null;
-          tc.autoInput(G.line.v, o, 1, G.line, G.rivals ? G.rivals.guest : null);
+          const o = st.inp = { assists: null, left: false, right: false, accel: false, brake: false, stop: false, help: null };
+          // The game now returns a driver object to use as the input; older versions filled in "o".
+          const d = tc.autoInput(G.line.v, o, 1, G.line, G.rivals ? G.rivals.guest : null);
           st.hits = (st.hits || 0) + 1;
-          return orig.call(this, o, Y);
+          return orig.call(this, d || o, Y);
         }
       } catch (e) { st.err = String((e && e.message) || e); }
       return orig.call(this, W, Y);
@@ -187,6 +192,7 @@
     else if (clean) { if (!st.bestMan || time < st.bestMan.time) st.bestMan = rec; }
   }
 
+  const STUCK = "Counted auto is on but the car isn't moving. The game may have changed again.";
   function tick(now) {
     requestAnimationFrame(tick);
     const a = api(); let D = null;
@@ -207,7 +213,9 @@
     if (st.pilot && allowed(a) && !autoOn() && !a.after) {
       if (st.lastHit !== st.hits) { st.lastHit = st.hits; st.lastHitAt = now; }
       else if (now - (st.lastHitAt || (st.lastHitAt = now)) > 2000) st.note = "Counted auto is on but isn't driving" + (st.err ? " (" + st.err + ")" : "") + ". Tell me this message.";
-    } else st.lastHitAt = 0;
+      if (Math.abs(car.vx) > 1) { st.movedAt = now; if (st.note === STUCK) st.note = ""; }
+      else if (now - (st.movedAt || (st.movedAt = now)) > 5000) st.note = STUCK;
+    } else st.lastHitAt = st.movedAt = 0;
     if (st.prevS != null && st.prevS > L * 0.75 && s < L * 0.25 && car.vx > 0) {
       if (st.lapStart != null) finishLap(a, D, now);
       startLap(now);
