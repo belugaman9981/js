@@ -48,13 +48,33 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.2.4</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.2.5</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
 
   const autoOn = () => { const el = $("autoTag"); return !!el && !el.classList.contains("hidden"); };
   const api = () => { try { return window.__apx || null; } catch { return null; } };
+
+  // The game only refreshes #autoTag on the grid and while driving, so in menus it is stale.
+  // st.want remembers what was asked for; syncAuto() makes the game match it once the tag is live.
+  st.want = false; st.setAt = 0; st.pKey = false;
+  const live = (a) => a.state === "grid" || a.state === "drive";
+  const autoShown = (a) => a && live(a) && performance.now() - st.setAt > 300 ? autoOn() : st.want;
+  function setAuto(a, on) { st.want = on; st.setAt = performance.now(); st.pKey = false; a.auto(on); }
+  function syncAuto(a) {
+    if (!live(a) || performance.now() - st.setAt < 300) return;
+    const on = autoOn();
+    if (on !== st.want) {
+      if (st.pKey) st.want = on;     // you pressed the game's own P key: follow it
+      else setAuto(a, st.want);      // anything else: put your choice back
+    }
+    st.pKey = false;
+  }
+  addEventListener("keydown", (e) => {
+    if (e.code !== "KeyP" || e.repeat) return;
+    st.pKey = true; st.setAt = performance.now(); // give the tag time to update
+  }, true);
 
   box.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
@@ -64,7 +84,7 @@
       if (st.pilot) { st.pilot = false; st.note = ""; }
       else if (permit(a)) {
         st.pilot = true;
-        if (autoOn()) a.auto(false);
+        if (autoOn() || st.want) setAuto(a, false);
         st.note = "Counted auto is on: laps are recorded like your own.";
         announce(a);
       }
@@ -77,9 +97,10 @@
       const l = document.createElement("a"); l.href = url; l.download = "browsergp-laps.csv"; document.body.append(l); l.click(); l.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
-    if (b.dataset.a === "auto" && a) {
-      if (autoOn()) { a.auto(false); st.note = ""; }
-      else if (permit(a)) { a.auto(true); st.note = ""; announce(a); }
+    if (b.dataset.a === "auto") {
+      if (!a) st.note = "The game hasn't loaded yet. Try again in a moment.";
+      else if (autoShown(a)) { setAuto(a, false); st.note = ""; }
+      else if (permit(a)) { setAuto(a, true); st.note = live(a) ? "" : "Auto drive is ready: it takes over on the grid."; announce(a); }
     }
     b.blur();
   });
@@ -172,11 +193,13 @@
     try { D = a && a.S; } catch {}
     if (!D || !D.car || !D.T) return;
     patch(D);
-    if ((autoOn() || st.pilot) && !allowed(a)) {
-      if (autoOn()) a.auto(false);
+    if ((autoOn() || st.want || st.pilot) && !allowed(a)) {
+      if (autoOn() || st.want) setAuto(a, false);
       st.pilot = false;
       st.note = "Turned off: not a private room you approved.";
     }
+    syncAuto(a);
+    if (live(a) && st.note.startsWith("Auto drive is ready")) st.note = "";
     if (a.state === "grid") { st.prevS = null; st.lapStart = null; return; }
     if (a.state !== "drive") return;
     const car = D.car, s = car.s, L = D.T.len, auto = autoOn() || (st.pilot && allowed(a));
@@ -204,7 +227,7 @@
 
   const who = (r) => r.kind === "auto" ? "Auto" : r.kind === "mixed" ? "Mixed" : r.clean ? "You" : "You*";
   function render() {
-    const on = autoOn();
+    const on = autoShown(api());
     const btn = box.querySelector('[data-a="auto"]');
     btn.textContent = "Auto drive: " + (on ? "on" : "off"); btn.classList.toggle("on", on);
     const pb = box.querySelector('[data-a="pilot"]'); pb.textContent = "Counted auto: " + (st.pilot ? "on" : "off"); pb.classList.toggle("on", st.pilot);
