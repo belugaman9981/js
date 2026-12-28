@@ -49,7 +49,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.4.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.5.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -188,6 +188,24 @@
     return found.sort((a, b) => a.time - b.time);
   }
 
+  const smoothRing = (a, w) => a.map((_, i) => { let q = 0; for (let j = -w; j <= w; j++) q += a[(i + j + a.length) % a.length]; return q / (2 * w + 1); });
+
+  // Positions and bends of a line given as sideways offsets, kept clear of the walls.
+  function shapeLine(d, T) {
+    const N = T.N, mod = (q) => ((q % N) + N) % N, room = T.halfW + ROOM;
+    d = d.map((o) => Math.max(-room, Math.min(room, o)));
+    const x = d.map((o, i) => T.x[i] + T.nx[i] * o), z = d.map((o, i) => T.z[i] + T.nz[i] * o);
+    const kap = d.map((_, i) => {
+      const a = mod(i - 4), c = mod(i + 4);
+      let q = Math.atan2(z[c] - z[i], x[c] - x[i]) - Math.atan2(z[i] - z[a], x[i] - x[a]); q -= 2 * Math.PI * Math.round(q / 2 / Math.PI);
+      return q / (4 * T.ds);
+    });
+    return { d, x, z, kap: smoothRing(kap, 4) };
+  }
+
+  // Limits found by driving: sideways grip G0 + G1 * speed^2 (m/s^2), braking strength, metres allowed past the road edge.
+  const G0 = 16, G1 = 0.0055, BR = 27, ROOM = 0;
+
   // Turn recorded positions into a line: sideways offset and speed at every point of the track.
   // Returns null if the recording is damaged (missing parts, or positions far off the track).
   function buildLine(rec, T) {
@@ -219,17 +237,31 @@
       const f = Math.min(1, Math.max(0, (s - P[k][0]) / ((P[k + 1][0] - P[k][0]) || 1)));
       d[i] = P[k][1] + (P[k + 1][1] - P[k][1]) * f; v[i] = sp[k] + (sp[k + 1] - sp[k]) * f;
     }
-    const smooth = (a, w) => a.map((_, i) => { let q = 0; for (let j = -w; j <= w; j++) q += a[mod(i + j)]; return q / (2 * w + 1); });
-    d = smooth(smooth(d, 8), 8); v = smooth(v, 3);
-    const x = d.map((o, i) => T.x[i] + T.nx[i] * o), z = d.map((o, i) => T.z[i] + T.nz[i] * o);
-    const kap = d.map((_, i) => {
-      const a = mod(i - 4), c = mod(i + 4);
-      let q = Math.atan2(z[c] - z[i], x[c] - x[i]) - Math.atan2(z[i] - z[a], x[i] - x[a]); q -= 2 * Math.PI * Math.round(q / 2 / Math.PI);
-      return q / (4 * T.ds);
-    });
+    d = smoothRing(smoothRing(d, 8), 8); v = smoothRing(v, 3);
     const ts = [], tt = [], s0 = Math.round(P[0][0] / T.len) * T.len; // when the copied lap was where, for live gaps
     P.forEach((q, k) => { const s = q[0] - s0; if (!ts.length || s > ts[ts.length - 1]) { ts.push(s); tt.push(k * dt); } });
-    return { v, d, x, z, kap: smooth(kap, 4), ts, tt };
+    return { ...shapeLine(d, T), v, ts, tt };
+  }
+
+  // The game's own racing line, driven as fast as the tyres allow. Works on every circuit without a recording.
+  const gripLine = (D) => ({ ...shapeLine(Float32Array.from(D.line.d), D.T), v: new Float32Array(D.T.N).fill(110) });
+
+  // Target speed at every point of a line, plus a rough lap time used only to pick the quicker line.
+  function planSpeed(L, T) {
+    const N = T.N, mod = (x) => ((x % N) + N) % N;
+    // Target speed: the recording, with braking the bot can manage.
+    // Never faster than the tyres can hold: sideways grip grows with speed because of the wings.
+    const V = L.v.map((v, i) => { const k = Math.abs(L.kap[i]); return k > G1 ? Math.min(v, Math.sqrt(G0 / (k - G1))) : v; });
+    for (let r = 0; r < 2; r++) for (let i = N - 1; i >= 0; i--) {
+      const n = V[mod(i + 1)], side = n * n * Math.abs(L.kap[i]) / (G0 + G1 * n * n); // less braking while turning
+      V[i] = Math.min(V[i], Math.sqrt(n * n + 2 * T.ds * BR * (0.35 + n * n / 4200) * Math.sqrt(Math.max(0.1, 1 - side * side))));
+    }
+    const real = V.slice(); // what the engine can reach, for the estimate
+    for (let r = 0; r < 2; r++) for (let i = 0; i < N; i++) {
+      const u = real[mod(i - 1)]; real[i] = Math.min(real[i], Math.sqrt(u * u + 2 * T.ds * Math.max(0, Math.min(15, 620 / u) - 0.0009 * u * u)));
+    }
+    L.est = real.reduce((q, v) => q + T.ds / v, 0);
+    return L.plan = V;
   }
 
   // Drives a line from buildLine() with analog steer, throttle and brake, plus its own anti-lock,
@@ -238,11 +270,7 @@
     const T = D.T, N = T.N, c = D.car, H = D.tc.H || 0.002, car = D.tc.raw.vehicle;
     const cl = (x, a, b) => Math.max(a, Math.min(b, x)), mod = (x) => ((x % N) + N) % N;
     const at = (a, q) => { const i = Math.floor(q), f = q - i; return a[mod(i)] * (1 - f) + a[mod(i + 1)] * f; };
-    // Target speed: the recording, with braking the bot can manage.
-    const V = L.v.slice();
-    for (let r = 0; r < 2; r++) for (let i = N - 1; i >= 0; i--) {
-      const n = V[mod(i + 1)]; V[i] = Math.min(V[i], Math.sqrt(n * n + 2 * T.ds * 31.04 * (0.35 + n * n / 4200)));
-    }
+    const V = L.plan || planSpeed(L, T);
     let trim = 0, lock = 1, abs = 1, tcs = 1;
     return (W) => {
       const t = car.telemetry, m = Math.abs, v = Math.max(1, c.vx), s = c.s / T.ds, u = v / T.ds;
@@ -274,17 +302,25 @@
     };
   }
 
+  // A new plan only takes over when the car is slow or at the start line, never in the middle of a corner.
+  function nextPlan(cp) { if (cp && cp.next) { cp.drive = cp.next; cp.next = null; } }
+
   async function prepareCopy(D) {
     const cp = st.cp = { D, drive: null };
-    st.note = "Copy lap is on. Loading a lap to copy...";
+    // Recorded laps can be faster than any normal driving (some bounce off the walls), so each one is
+    // planned within the tyres' limits, and the quickest plan wins: a recording or the game's racing line.
+    let L = null, rec = null, top = null;
+    const consider = (l, from) => { planSpeed(l, D.T); if (!L || l.est < L.est) { L = l; rec = from; } };
+    try { if (D.line && D.line.d) consider(gripLine(D), null); } catch (e) { st.err = String((e && e.message) || e); }
+    if (L) cp.drive = lapDriver(L, D); // start on the racing line right away, and look for laps meanwhile
+    st.note = L ? "Driving the fastest racing line. Looking for laps to compare..." : "Copy lap is on. Loading a lap to copy...";
     const laps = await findLaps(D);
     if (st.cp !== cp || !st.copy) return;
-    let L = null, rec = null;
-    for (rec of laps) {
-      try { L = buildLine(rec, D.T); } catch (e) { st.err = String((e && e.message) || e); }
-      if (L) break;
+    for (const lap of laps) {
+      let l = null; try { l = buildLine(lap, D.T); } catch (e) { st.err = String((e && e.message) || e); }
+      if (l) { top = top || lap; consider(l, lap); continue; }
       const kept = recs(); // damaged: forget it if it was saved, then try the next one
-      if (rec.handle && kept[D.c.id]) { delete kept[D.c.id]; try { localStorage.setItem(RKEY, JSON.stringify(kept)); } catch {} }
+      if (lap.handle && kept[D.c.id]) { delete kept[D.c.id]; try { localStorage.setItem(RKEY, JSON.stringify(kept)); } catch {} }
     }
     if (!L) {
       st.copy = false;
@@ -293,9 +329,14 @@
         : "No lap to copy on this circuit yet. Set a clean lap yourself, or try today's track.";
       return;
     }
-    cp.drive = lapDriver(L, D);
-    const who = rec.handle ? rec.handle + "'s" : "your own best";
-    cp.ref = { ts: L.ts, tt: L.tt, time: rec.time, who };
+    if (rec) { cp.next = lapDriver(L, D); if (!cp.drive || !live(api()) || api().state === "grid" || Math.abs(D.car.vx) < 5) nextPlan(cp); }
+    const name = (q) => q.handle ? q.handle + "'s" : "your own best";
+    if (top) { const q = top === rec ? L : buildLine(top, D.T); cp.ref = { ts: q.ts, tt: q.tt, time: top.time, who: name(top) }; }
+    if (!rec) {
+      st.note = "Driving the fastest racing line" + (top ? ": quicker for the bot than copying " + name(top) + " lap (" + fmt(top.time) + ")." : ".") + " Use Rolling start in the pause menu for a full battery.";
+      return;
+    }
+    const who = name(rec);
     st.note = "Copying " + who + " lap (" + fmt(rec.time) + "). Use Rolling start in the pause menu for a full battery.";
     if (!rec.handle) return;
     try { // does that driver share a setup, and are you using it?
@@ -402,6 +443,7 @@
     return out.sort((x, y) => y.lost - x.lost).slice(0, 3);
   }
 
+  const IDLE = "The bot is on but isn't driving";
   const STUCK = "The bot is on but the car isn't moving. The game may have changed again.";
   function tick(now) {
     requestAnimationFrame(tick);
@@ -427,13 +469,14 @@
       st.prevS = st.lapStart = null;
     }
     if (bot && !autoOn() && !a.after) {
-      if (st.lastHit !== st.hits) { st.lastHit = st.hits; st.lastHitAt = now; }
-      else if (now - (st.lastHitAt || (st.lastHitAt = now)) > 2000) st.note = "The bot is on but isn't driving" + (st.err ? " (" + st.err + ")" : "") + ". Tell me this message.";
+      if (st.lastHit !== st.hits) { st.lastHit = st.hits; st.lastHitAt = now; if (st.note.startsWith(IDLE)) st.note = ""; }
+      else if (now - (st.lastHitAt || (st.lastHitAt = now)) > 2000) st.note = IDLE + (st.err ? " (" + st.err + ")" : "") + ". Tell me this message.";
       if (Math.abs(car.vx) > 1) { st.movedAt = now; if (st.note === STUCK) st.note = ""; }
       else if (now - (st.movedAt || (st.movedAt = now)) > 5000) st.note = STUCK;
     } else st.lastHitAt = st.movedAt = 0;
     if (st.prevS != null && st.prevS > L * 0.75 && s < L * 0.25 && car.vx > 0) {
       if (st.lapStart != null) finishLap(a, D, now);
+      nextPlan(st.cp);
       startLap(now);
     }
     st.prevS = s;

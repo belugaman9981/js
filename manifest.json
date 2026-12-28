@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Browser GP Lap Lab",
-  "version": "1.4.0",
-  "description": "Switch on Browser GP's built-in auto drive and compare its laps and sector times with yours. Can also copy a public top-10 lap.",
+  "version": "1.5.0",
+  "description": "Switch on Browser GP's built-in auto drive and compare its laps and sector times with yours. Can also drive a fast lap itself and compare it with a public top-10 lap.",
   "content_scripts": [
     {
       "matches": ["https://browsergp.com/*", "https://www.browsergp.com/*"],
