@@ -49,7 +49,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.3.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.3.1</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -155,16 +155,20 @@
   const RKEY = "lapLab.recs";
   const recs = () => { try { return JSON.parse(localStorage.getItem(RKEY)) || {}; } catch { return {}; } };
 
-  // Quickest lap available for this circuit: today's public top 10, one kept from an earlier day, or your own best.
-  async function findLap(D) {
+  const get = (url) => fetch(url, { signal: AbortSignal.timeout(6000) }); // give up if the server doesn't answer
+
+  // Laps available for this circuit, quickest first: today's public top 10, one kept from an earlier day, or your own best.
+  async function findLaps(D) {
+    st.netFail = false;
     const cid = D.c.id, kept = recs(), found = [];
     if (kept[cid]) found.push(kept[cid]);
     try {
-      const day = await (await fetch("/api/daily")).json();
+      const day = await (await get("/api/daily")).json();
       const top = day.circuit === cid && day.laps.filter((l) => l.replay).sort((x, y) => x.time - y.time)[0];
       if (top && !(kept[cid] && kept[cid].time <= top.time)) {
         const q = new URLSearchParams({ day: day.day, handle: top.handle, time: top.time });
-        const res = await fetch("/api/daily/recording?" + q);
+        const res = await get("/api/daily/recording?" + q);
+        if (!res.ok) st.netFail = true;
         const cols = res.ok && (await res.json()).cols;
         if (cols && cols[0].length > 50 && cols[0].length === cols[2].length) {
           const rec = { handle: top.handle, time: top.time, x: cols[0], z: cols[2] }; // centimetres
@@ -172,7 +176,7 @@
           try { localStorage.setItem(RKEY, JSON.stringify(kept)); } catch {}
         }
       }
-    } catch (e) { st.err = "recording: " + ((e && e.message) || e); }
+    } catch (e) { st.netFail = true; st.err = "recording: " + ((e && e.message) || e); }
     try {
       const g = D.ghost;
       if (g && g.time > 5) {
@@ -181,15 +185,19 @@
         found.push({ handle: "", time: g.time, x, z });
       }
     } catch {}
-    return found.sort((a, b) => a.time - b.time)[0] || null;
+    return found.sort((a, b) => a.time - b.time);
   }
 
   // Turn recorded positions into a line: sideways offset and speed at every point of the track.
+  // Returns null if the recording is damaged (missing parts, or positions far off the track).
   function buildLine(rec, T) {
+    if (!(rec.time > 0) || rec.x.length < 50 || rec.x.length !== rec.z.length) return null;
     const N = T.N, n = rec.x.length, X = rec.x.map((v) => v / 100), Z = rec.z.map((v) => v / 100), dt = rec.time / (n - 1);
     const mod = (q) => ((q % N) + N) % N, P = [], sp = [];
     let g = -1;
     for (let k = 0; k < n; k++) {
+      if (!Number.isFinite(X[k] + Z[k])) return null;
+      if (k && Math.hypot(X[k] - X[k - 1], Z[k] - Z[k - 1]) > 120 * dt) return null; // a jump: over 430 km/h
       let best = -1, bd = Infinity;
       for (let q = g < 0 ? 0 : g - 5, hi = g < 0 ? N : g + 40; q < hi; q++) {
         const i = mod(q), dx = X[k] - T.x[i], dz = Z[k] - T.z[i], d = dx * dx + dz * dz;
@@ -198,6 +206,7 @@
       g = best;
       const i = mod(g), dx = X[k] - T.x[i], dz = Z[k] - T.z[i];
       P.push([g * T.ds + dx * T.tx[i] + dz * T.tz[i], dx * T.nx[i] + dz * T.nz[i]]);
+      if (Math.abs(P[k][1]) > T.halfW + 6) return null; // far off the track
       const a = Math.max(0, k - 2), b = Math.min(n - 1, k + 2);
       let q = 0; for (let j = a; j < b; j++) q += Math.hypot(X[j + 1] - X[j], Z[j + 1] - Z[j]);
       sp.push(q / ((b - a) * dt));
@@ -227,10 +236,10 @@
     const T = D.T, N = T.N, c = D.car, H = D.tc.H || 0.002, car = D.tc.raw.vehicle;
     const cl = (x, a, b) => Math.max(a, Math.min(b, x)), mod = (x) => ((x % N) + N) % N;
     const at = (a, q) => { const i = Math.floor(q), f = q - i; return a[mod(i)] * (1 - f) + a[mod(i + 1)] * f; };
-    // Target speed: the recording, a little slower in slow and medium corners, with braking the bot can manage.
-    const V = L.v.map((v, i) => v * (1 - 0.079 * Math.min(1, v * v * Math.abs(L.kap[i]) / 20) * cl((85 - v) / 15, 0, 1)));
+    // Target speed: the recording, with braking the bot can manage.
+    const V = L.v.slice();
     for (let r = 0; r < 2; r++) for (let i = N - 1; i >= 0; i--) {
-      const n = V[mod(i + 1)]; V[i] = Math.min(V[i], Math.sqrt(n * n + 2 * T.ds * 18.26 * (0.35 + n * n / 4200)));
+      const n = V[mod(i + 1)]; V[i] = Math.min(V[i], Math.sqrt(n * n + 2 * T.ds * 31.04 * (0.35 + n * n / 4200)));
     }
     let trim = 0, lock = 1, abs = 1, tcs = 1;
     return (W) => {
@@ -265,19 +274,42 @@
 
   async function prepareCopy(D) {
     const cp = st.cp = { D, drive: null };
-    const rec = await findLap(D);
-    if (st.cp !== cp) return;
-    let L = null; try { L = rec && buildLine(rec, D.T); } catch (e) { st.err = String((e && e.message) || e); }
-    if (!L) { st.copy = false; st.note = "No lap to copy on this circuit yet. Set a clean lap yourself, or try today's track."; return; }
+    st.note = "Copy lap is on. Loading a lap to copy...";
+    const laps = await findLaps(D);
+    if (st.cp !== cp || !st.copy) return;
+    let L = null, rec = null;
+    for (rec of laps) {
+      try { L = buildLine(rec, D.T); } catch (e) { st.err = String((e && e.message) || e); }
+      if (L) break;
+      const kept = recs(); // damaged: forget it if it was saved, then try the next one
+      if (rec.handle && kept[D.c.id]) { delete kept[D.c.id]; try { localStorage.setItem(RKEY, JSON.stringify(kept)); } catch {} }
+    }
+    if (!L) {
+      st.copy = false;
+      st.note = st.netFail ? "Couldn't load today's laps from the server, and there's no other lap for this circuit. Try again in a moment."
+        : laps.length ? "The recording for this circuit is damaged, so it can't be copied."
+        : "No lap to copy on this circuit yet. Set a clean lap yourself, or try today's track.";
+      return;
+    }
     cp.drive = lapDriver(L, D);
     const who = rec.handle ? rec.handle + "'s" : "your own best";
     st.note = "Copying " + who + " lap (" + fmt(rec.time) + "). Use Rolling start in the pause menu for a full battery.";
     if (!rec.handle) return;
     try { // does that driver share a setup, and are you using it?
-      const b = await (await fetch("/api/board?" + new URLSearchParams({ circuit: D.c.id, handle: account() }))).json();
+      const b = await (await get("/api/board?" + new URLSearchParams({ circuit: D.c.id, handle: account() }))).json();
       const l = b.laps.find((x) => x.handle === rec.handle), su = l && l.info && l.info.setup;
       if (st.cp === cp && su && !su.every((x, i) => x === D.lapSetup[i])) st.note += " For their setup: Leaderboards, open " + rec.handle + "'s setup, Copy to my setups.";
     } catch {}
+  }
+
+  // The game bends stick steering by your "Stick sensitivity" setting, which would also bend the bot's.
+  // While Copy lap drives, the game's default is used; this works out your own setting to put back after.
+  function myStick() {
+    const read = (k) => { try { return JSON.parse(localStorage.getItem("apex.set." + k)); } catch { return null; } };
+    const X = [30, 40, 50, 75, 100], Y = [2, 1.6, 1.25, 1, 0.8]; // the game's own table
+    let v = read("stickSteer"); if (typeof v !== "number") v = X[read("stickSens")] ?? 50;
+    let i = 1; while (i < 4 && v > X[i]) i++;
+    return [v <= 30 ? 2 : Y[i - 1] * (Y[i] / Y[i - 1]) ** ((v - X[i - 1]) / (X[i] - X[i - 1])), Math.max(0, (30 - v) / 30)];
   }
 
   // Counted auto: feed the game's racing-line driver through the car's normal controls,
@@ -286,12 +318,25 @@
     const tc = D.tc;
     if (!tc || tc.__ll) return;
     tc.__ll = true;
-    const orig = tc.step;
+    const orig = tc.step, setSens = tc.setSens;
+    let mine = null, fixed = false;
+    if (setSens) tc.setSens = function (keys, stick, ease, calm) {
+      mine = [stick, calm];
+      return setSens.call(this, keys, fixed ? 1.25 : stick, ease, fixed ? 0 : calm);
+    };
+    const fixStick = (on) => {
+      if (on === fixed || !setSens) return;
+      fixed = on;
+      const [stick, calm] = on ? [1.25, 0] : mine || myStick();
+      setSens.call(tc, 0, stick, undefined, calm); // 0 and undefined leave the other settings alone
+    };
     tc.step = function (W, Y) {
       const a = api();
       try {
         const G = a && a.S;
-        if (st.copy && !Y && st.cp && st.cp.D === G && st.cp.drive && a.state === "drive" && !inRoom(a) && !autoOn()) {
+        const copying = !!(st.copy && !Y && st.cp && st.cp.D === G && st.cp.drive && a.state === "drive" && !inRoom(a) && !autoOn());
+        fixStick(copying);
+        if (copying) {
           st.hits = (st.hits || 0) + 1;
           return orig.call(this, st.cp.drive(W), Y);
         }
