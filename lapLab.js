@@ -49,7 +49,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.3.1</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.4.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -227,7 +227,9 @@
       let q = Math.atan2(z[c] - z[i], x[c] - x[i]) - Math.atan2(z[i] - z[a], x[i] - x[a]); q -= 2 * Math.PI * Math.round(q / 2 / Math.PI);
       return q / (4 * T.ds);
     });
-    return { v, d, x, z, kap: smooth(kap, 4) };
+    const ts = [], tt = [], s0 = Math.round(P[0][0] / T.len) * T.len; // when the copied lap was where, for live gaps
+    P.forEach((q, k) => { const s = q[0] - s0; if (!ts.length || s > ts[ts.length - 1]) { ts.push(s); tt.push(k * dt); } });
+    return { v, d, x, z, kap: smooth(kap, 4), ts, tt };
   }
 
   // Drives a line from buildLine() with analog steer, throttle and brake, plus its own anti-lock,
@@ -293,6 +295,7 @@
     }
     cp.drive = lapDriver(L, D);
     const who = rec.handle ? rec.handle + "'s" : "your own best";
+    cp.ref = { ts: L.ts, tt: L.tt, time: rec.time, who };
     st.note = "Copying " + who + " lap (" + fmt(rec.time) + "). Use Rolling start in the pause menu for a full battery.";
     if (!rec.handle) return;
     try { // does that driver share a setup, and are you using it?
@@ -335,8 +338,11 @@
       try {
         const G = a && a.S;
         const copying = !!(st.copy && !Y && st.cp && st.cp.D === G && st.cp.drive && a.state === "drive" && !inRoom(a) && !autoOn());
-        fixStick(copying);
-        if (copying) {
+        // Rolling start: the game's own driver settles the car for the first 3 seconds, so leave it alone until then.
+        const runUp = copying && !!(W && W.auto);
+        fixStick(copying && !runUp);
+        if (runUp) st.hits = (st.hits || 0) + 1;
+        else if (copying) {
           st.hits = (st.hits || 0) + 1;
           return orig.call(this, st.cp.drive(W), Y);
         }
@@ -378,7 +384,22 @@
     save(db);
     st.laps.unshift(rec); st.laps.length = Math.min(st.laps.length, 8);
     if (kind === "auto") { if (!st.bestAuto || time < st.bestAuto.time) st.bestAuto = rec; }
-    else if (clean) { if (!st.bestMan || time < st.bestMan.time) st.bestMan = rec; }
+    else if (clean) { st.lastMan = rec; if (!st.bestMan || time < st.bestMan.time) st.bestMan = rec; }
+    st.loss = st.lastMan && st.bestAuto ? losses(st.lastMan, st.bestAuto, D.T.len) : [];
+    const c = st.copy && kind === "auto" && st.cp && st.cp.ref;
+    if (c) st.note = "Copied lap: " + fmt(time) + ", " + sg(time - c.time) + " s against " + c.who + " lap (" + fmt(c.time) + ").";
+  }
+
+  // The three 200 m pieces of track where lap "a" lost the most time to lap "b".
+  function losses(a, b, len) {
+    const n = Math.max(1, Math.round(len / 200)), out = [];
+    for (let i = 0; i < n; i++) {
+      const s0 = i * len / n, s1 = (i + 1) * len / n, t = [refAt(a, s0), refAt(a, s1), refAt(b, s0), refAt(b, s1)];
+      if (t.includes(null)) continue; // the very start and end of a lap may not be covered
+      const lost = (t[1] - t[0]) - (t[3] - t[2]);
+      if (lost >= 0.03) out.push({ km: s0 / 1000, lost });
+    }
+    return out.sort((x, y) => y.lost - x.lost).slice(0, 3);
   }
 
   const STUCK = "The bot is on but the car isn't moving. The game may have changed again.";
@@ -400,7 +421,11 @@
     if (a.state === "grid") { st.prevS = null; st.lapStart = null; return; }
     if (a.state !== "drive") return;
     const car = D.car, s = car.s, L = D.T.len, bot = st.copy ? !!(st.cp && st.cp.drive) : st.pilot && allowed(a), auto = autoOn() || bot;
-    try { st.cid = D.c.id; } catch {}
+    let cid = st.cid; try { cid = D.c.id; } catch {}
+    if (cid !== st.cid) { // new circuit: don't compare with laps from the last one
+      st.cid = cid; st.bestAuto = st.bestMan = st.lastMan = st.delta = null; st.laps = []; st.loss = [];
+      st.prevS = st.lapStart = null;
+    }
     if (bot && !autoOn() && !a.after) {
       if (st.lastHit !== st.hits) { st.lastHit = st.hits; st.lastHitAt = now; }
       else if (now - (st.lastHitAt || (st.lastHitAt = now)) > 2000) st.note = "The bot is on but isn't driving" + (st.err ? " (" + st.err + ")" : "") + ". Tell me this message.";
@@ -417,10 +442,10 @@
     if (!auto) { try { if (a.lapClock.valid === false) st.invalid = true; } catch {} }
     const t = (now - st.lapStart) / 1000;
     if (!st.ts.length || s > st.ts[st.ts.length - 1]) { st.ts.push(s); st.tt.push(t); }
-    const ref = auto ? st.bestMan : st.bestAuto;
+    const cpRef = st.copy && bot && st.cp.ref, ref = cpRef || (auto ? st.bestMan : st.bestAuto);
     const r = ref ? refAt(ref, s) : null;
     st.delta = r == null ? null : t - r;
-    st.deltaLabel = auto ? "auto vs your best" : "you vs best auto lap";
+    st.deltaLabel = cpRef ? "copy vs " + cpRef.who + " lap" : auto ? "auto vs your best" : "you vs best auto lap";
   }
   requestAnimationFrame(tick);
 
@@ -442,6 +467,7 @@
       sum += " · gap " + sg(M.time - A.time);
       if (A.sec && M.sec) sum += "<br>Sector gaps (you − auto): " + [0, 1, 2].map((i) => "S" + (i + 1) + " " + sg(M.sec[i] - A.sec[i])).join("  ");
     }
+    if (st.loss && st.loss.length) sum += "<br>Your last lap lost most at: " + st.loss.map((x) => x.km.toFixed(1) + " km (" + sg(x.lost) + ")").join(" · ");
     const sb = db.best[st.cid] || {};
     if (sb.man || sb.auto) sum += "<br>Saved for this circuit: you " + fmt(sb.man && sb.man.time) + " · auto " + fmt(sb.auto && sb.auto.time);
     box.querySelector(".sum").innerHTML = sum;
