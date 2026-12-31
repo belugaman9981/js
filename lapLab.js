@@ -49,7 +49,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.7.1</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.7.2</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -605,16 +605,15 @@
         const copying = !!(st.copy && !Y && st.cp && st.cp.D === G && st.cp.drive && a.state === "drive" && allowed(a) && !autoOn());
         // Rolling start: the game's own driver settles the car for the first 3 seconds, so leave it alone until then.
         const runUp = copying && !!(W && W.auto);
-        if (copying && (st.cp.fast || (st.cp.safe && st.cp.next === st.cp.safe)) && W && W.assists && (W.assists.steer || W.assists.brake)) {
-          st.cp.fast = false; st.cp.drive = st.cp.safe;
-          st.cp.next = null;
-          st.note = "Steering or braking assist is on, so the calm plan is driving. Turn both off for the " + (st.cp.exact ? "exact copy." : "fast plan.");
-        }
+        // The bot steers and brakes for itself, so it drives without your steering and braking assists.
+        // Only its own input changes: your settings stay as they are, and apply again as soon as you drive.
+        const X = W && W.assists;
+        const input = copying && X && (X.steer || X.brake) ? { ...W, assists: { ...X, steer: 0, brake: 0 } } : W;
         fixStick(copying && !runUp);
         if (runUp) { st.hits = (st.hits || 0) + 1; st.cp.run = true; }
         else if (copying) {
           st.hits = (st.hits || 0) + 1;
-          return orig.call(this, traffic(a, G, st.cp.drive(W)), Y);
+          return orig.call(this, traffic(a, G, st.cp.drive(input)), Y);
         }
         if (st.pilot && !Y && G && G.line && a.state === "drive" && allowed(a) && !autoOn()) {
           if (G.rivals && !G.rivals.guest) G.rivals.guest = { car: G.car, off: 0, want: 0, cap: Infinity };
