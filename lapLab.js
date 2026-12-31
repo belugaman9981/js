@@ -49,7 +49,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.7.2</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.7.3</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -440,7 +440,8 @@
   }
 
   // Tuned offline on one Silverstone recording, over three-lap runs with and without ABS and traction control.
-  const EX = [3.7475402969107123, 0.317469892582927, 0.057971, 2.55214698572963, 0.75457, 10.552, 0.39786959160586594, 6.540196845871821, 1.285, 2.6735, 0.01952893501409418, 5.932046942930728, 0.62308, 4.5801654857778, 0.027174346069372173, 0.18913677673130674, 0.009566296202317127, 0.1394, 0.09532777929907953, 14.755382408430675, 0.5585847985309722, 0.10985599114145597, 2.6935059940510784, 0.013826, 0, 0.0039133, 0.16808, 0, 0.37313];
+  // The braking look-ahead (values 15 and 26, in seconds) was then shortened on Spa, where the bot braked too early.
+  const EX = [3.7475402969107123, 0.317469892582927, 0.057971, 2.55214698572963, 0.75457, 10.552, 0.39786959160586594, 6.540196845871821, 1.285, 2.6735, 0.01952893501409418, 5.932046942930728, 0.62308, 4.5801654857778, 0.027174346069372173, 0.06, 0.009566296202317127, 0.1394, 0.09532777929907953, 14.755382408430675, 0.5585847985309722, 0.10985599114145597, 2.6935059940510784, 0.013826, 0, 0.0039133, 0.04, 0, 0.37313];
   function exactDriver(L, D, K = EX) {
     const T = D.T, N = T.N, c = D.car, H = D.tc.H || 0.002, raw = D.tc.raw, car = raw.vehicle, m = Math.abs;
     const cl = (x, a, b) => Math.max(a, Math.min(b, x)), mod = (x) => ((x % N) + N) % N, wr = (a) => a - 2 * Math.PI * Math.round(a / 2 / Math.PI);
