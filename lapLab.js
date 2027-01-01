@@ -20,7 +20,9 @@
   css.textContent = `
   #lapLab{position:fixed;top:12px;right:12px;z-index:99999;width:318px;font:12px/1.35 system-ui,sans-serif;color:#eee;background:rgba(14,16,22,.88);border:1px solid #333a48;border-radius:8px;padding:8px 10px;backdrop-filter:blur(6px)}
   #lapLab .h{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
-  #lapLab .h b{flex:1;font-size:13px}
+  #lapLab .h b{flex:1;font-size:13px;cursor:move;user-select:none;touch-action:none}
+  #lapLab .g{display:block;width:100%;height:44px;margin-bottom:4px}
+  #lapLab .d small{font-size:12px;color:#9aa3b5;margin-left:8px}
   #lapLab button{background:#232836;color:#eee;border:1px solid #3b4254;border-radius:5px;padding:3px 8px;font:inherit;cursor:pointer}
   #lapLab button.on{background:#1f6f3d;border-color:#2f9d58}
   #lapLab .d{font-size:20px;font-variant-numeric:tabular-nums;height:26px}
@@ -50,10 +52,39 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.8.1</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button></div>
-  <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><div class="rec"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
+  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.9.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button></div>
+  <div class="b"><div class="d"></div><div class="dl"></div><canvas class="g" width="592" height="88" title="Time gap around the lap. Above the line is slower, below is quicker. Faint: the lap before."></canvas><div class="sum"></div><div class="rec"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
+
+  // Drag the panel by its title. Where you leave it, and whether it's folded up, is remembered.
+  function setMin(on) { st.min = on; box.classList.toggle("min", on); box.querySelector('[data-a="min"]').textContent = on ? "+" : "–"; }
+  function place() {
+    const p = db.pos;
+    if (!p) { box.style.left = box.style.top = box.style.right = ""; return; }
+    const r = box.getBoundingClientRect(); // always leave the title bar within reach
+    box.style.right = "auto";
+    box.style.left = Math.max(0, Math.min(innerWidth - r.width, p[0])) + "px";
+    box.style.top = Math.max(0, Math.min(innerHeight - 36, p[1])) + "px";
+  }
+  const title = box.querySelector(".h b");
+  let drag = null;
+  title.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    const r = box.getBoundingClientRect();
+    drag = { x: e.clientX - r.left, y: e.clientY - r.top, moved: false };
+    title.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  title.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    drag.moved = true; db.pos = [Math.round(e.clientX - drag.x), Math.round(e.clientY - drag.y)]; place();
+  });
+  const drop = () => { if (drag && drag.moved) save(db); drag = null; };
+  title.addEventListener("pointerup", drop);
+  title.addEventListener("pointercancel", drop);
+  title.addEventListener("dblclick", () => { delete db.pos; save(db); place(); });
+  addEventListener("resize", place);
+  setMin(!!db.min); place();
 
   const autoOn = () => { const el = $("autoTag"); return !!el && !el.classList.contains("hidden"); };
   const api = () => { try { return window.__apx || null; } catch { return null; } };
@@ -81,7 +112,7 @@
   box.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     const a = api();
-    if (b.dataset.a === "min") { st.min = !st.min; box.classList.toggle("min", st.min); b.textContent = st.min ? "+" : "–"; }
+    if (b.dataset.a === "min") { setMin(!st.min); db.min = st.min; save(db); place(); }
     if (b.dataset.a === "pilot" && a) {
       if (st.pilot) { st.pilot = false; st.note = ""; }
       else if (account() !== COUNTED_ACCOUNT) st.note = "Counted auto only works on the account \"" + COUNTED_ACCOUNT + "\".";
@@ -827,6 +858,50 @@
     return o;
   }
 
+  // Your best lap and the best auto lap on each circuit are kept with their timing around the track,
+  // so there is something to compare with straight after a refresh.
+  const TKEY = "lapLab.traces";
+  const traces = () => { try { return JSON.parse(localStorage.getItem(TKEY)) || {}; } catch { return {}; } };
+  function keepTrace(cid, slot, rec, len) {
+    const all = traces(), e = all[cid] = all[cid] || {};
+    if (e[slot] && e[slot].len === Math.round(len) && e[slot].time <= rec.time) return;
+    const ts = [], tt = [], n = rec.ts.length;
+    for (let i = 0; i < n; i++) if (!i || i === n - 1 || rec.tt[i] - tt[tt.length - 1] >= 0.25) { ts.push(+rec.ts[i].toFixed(1)); tt.push(+rec.tt[i].toFixed(3)); }
+    e[slot] = { time: rec.time, sec: rec.sec, ts, tt, brakes: rec.brakes, len: Math.round(len) };
+    try { localStorage.setItem(TKEY, JSON.stringify(all)); } catch {} // storage full: it still works until you refresh
+  }
+  function keptTrace(cid, slot, len) { // a lap from before the track itself was changed is no use
+    const r = (traces()[cid] || {})[slot];
+    return r && r.time > 0 && r.len === Math.round(len) && Array.isArray(r.ts) && Array.isArray(r.tt) && r.ts.length > 10 && r.ts.length === r.tt.length ? r : null;
+  }
+
+  // Your clean hand-driven laps here: the best sectors added up, and how even the last ten were.
+  function lapStats(cid) {
+    if (st.stats && st.stats.cid === cid && st.stats.n === st.n) return st.stats;
+    const mine = db.log.filter((r) => r.circuit === cid && r.kind === "manual" && r.clean && r.time > 0);
+    const split = mine.filter((r) => Array.isArray(r.sec) && r.sec.length === 3 && r.sec.every((t) => t > 0));
+    const q = { cid, n: st.n, laps: mine.length, ideal: null, avg: null, spread: null };
+    if (split.length > 1) q.ideal = [0, 1, 2].reduce((t, i) => t + Math.min(...split.map((r) => r.sec[i])), 0);
+    const last = mine.slice(-10).map((r) => r.time);
+    if (last.length > 2) {
+      q.of = last.length; q.avg = last.reduce((x, y) => x + y, 0) / last.length;
+      q.spread = Math.sqrt(last.reduce((x, t) => x + (t - q.avg) ** 2, 0) / last.length);
+    }
+    return st.stats = q;
+  }
+
+  // Where your braking points differ most from the auto lap's. Only points that are each other's nearest count.
+  function brakeGaps(mine, auto) {
+    if (!mine || !auto) return [];
+    const near = (x, list) => list.reduce((b, y) => b == null || Math.abs(y - x) < Math.abs(b - x) ? y : b, null), out = [];
+    for (const s of auto) {
+      const m = near(s, mine);
+      if (m == null || near(m, auto) !== s || Math.abs(m - s) > 80 || Math.abs(m - s) < 8) continue;
+      out.push({ km: s / 1000, by: m - s });
+    }
+    return out.sort((x, y) => Math.abs(y.by) - Math.abs(x.by)).slice(0, 3);
+  }
+
   // What the car did during a lap, so bot laps and hand-driven laps can be compared afterwards.
   const newTrace = () => ({ time: 0, move: 0, turns: 0, dir: 0, last: null, full: 0, braking: false, brakes: [], off: 0 });
   function trace(c) {
@@ -851,6 +926,7 @@
 
   function startLap(now) {
     st.tr = newTrace(); st.modes = {};
+    st.ghostLine = st.gaps; st.gaps = [];
     st.lapStart = now; st.ts = []; st.tt = [];
     st.sawAuto = st.sawManual = st.invalid = false;
   }
@@ -863,7 +939,7 @@
     const kind = st.sawAuto && !st.sawManual ? "auto" : st.sawManual && !st.sawAuto ? "manual" : "mixed";
     const clean = kind === "manual" && !st.invalid;
     const dur = (now - st.lapStart) / 1000, k = dur > 0 && Math.abs(time / dur - 1) < 0.05 ? time / dur : 1;
-    const rec = { n: ++st.n, kind, clean, time, sec, ts: st.ts, tt: st.tt.map((t) => t * k) };
+    const rec = { n: ++st.n, kind, clean, time, sec, ts: st.ts, tt: st.tt.map((t) => t * k), brakes: st.tr ? st.tr.brakes : [] };
     let cid = "?"; try { cid = D.c.id; } catch {}
     let counted = null; try { const v = D.sectors.view().last; if (v && typeof v.counted === "boolean") counted = v.counted; } catch {}
     const mode = Object.keys(st.modes || {}).join("+") || "hand";
@@ -876,9 +952,10 @@
     }
     save(db);
     st.laps.unshift(rec); st.laps.length = Math.min(st.laps.length, 8);
-    if (kind === "auto") { if (!st.bestAuto || time < st.bestAuto.time) st.bestAuto = rec; }
-    else if (clean) { st.lastMan = rec; if (!st.bestMan || time < st.bestMan.time) st.bestMan = rec; }
+    if (kind === "auto") { if (!st.bestAuto || time < st.bestAuto.time) { st.bestAuto = rec; keepTrace(cid, "auto", rec, D.T.len); } }
+    else if (clean) { st.lastMan = rec; if (!st.bestMan || time < st.bestMan.time) { st.bestMan = rec; keepTrace(cid, "man", rec, D.T.len); } }
     st.loss = st.lastMan && st.bestAuto ? losses(st.lastMan, st.bestAuto, D.T.len) : [];
+    st.brakeGap = st.lastMan && st.bestAuto ? brakeGaps(st.lastMan.brakes, st.bestAuto.brakes) : [];
     const c = st.copy && kind === "auto" && st.cp && st.cp.ref;
     if (c) st.note = "Copied lap: " + fmt(time) + ", " + sg(time - c.time) + " s against " + c.who + " lap (" + fmt(c.time) + ").";
   }
@@ -919,7 +996,8 @@
     let cid = st.cid; try { cid = D.c.id; } catch {}
     if (cid !== st.cid) { // new circuit: don't compare with laps from the last one
       st.cid = cid; st.bestAuto = st.bestMan = st.lastMan = st.delta = null; st.laps = []; st.loss = [];
-      st.prevS = st.lapStart = null;
+      st.prevS = st.lapStart = null; st.pred = null; st.gaps = []; st.ghostLine = []; st.brakeGap = [];
+      st.bestAuto = keptTrace(cid, "auto", L); st.bestMan = keptTrace(cid, "man", L);
     }
     if (bot && !autoOn() && !a.after) {
       if (st.lastHit !== st.hits) { st.lastHit = st.hits; st.lastHitAt = now; if (st.note.startsWith(IDLE)) st.note = ""; }
@@ -950,11 +1028,35 @@
     const cpRef = st.copy && bot && st.cp.ref, ref = cpRef || (auto ? st.bestMan : st.bestAuto);
     const r = ref ? refAt(ref, s) : null;
     st.delta = r == null ? null : t - r;
+    st.pred = r == null ? null : ref.time + t - r; st.len = L;
+    const g = st.gaps = st.gaps || [];
+    if (r != null && (!g.length || s - g[g.length - 1][0] >= L / 300)) g.push([s, t - r]);
     st.deltaLabel = cpRef ? "copy vs " + cpRef.who + " lap" : auto ? "auto vs your best" : "you vs best auto lap";
   }
   requestAnimationFrame(tick);
 
   const who = (r) => r.kind === "auto" ? "Auto" : r.kind === "mixed" ? "Mixed" : r.clean ? "You" : "You*";
+  // The time gap around the lap: this lap in colour, the one before it faint.
+  function drawGaps() {
+    const cv = box.querySelector(".g"), now = st.gaps || [], old = st.ghostLine || [], show = now.length > 1 || old.length > 1;
+    cv.style.display = show ? "" : "none";
+    const key = now.length + " " + old.length + " " + st.n + " " + st.cid;
+    if (!show || st.min || st.drawn === key) return;
+    st.drawn = key;
+    const c = cv.getContext("2d"), W = cv.width, H = cv.height;
+    const top = Math.max(0.2, ...now.map((p) => Math.abs(p[1])), ...old.map((p) => Math.abs(p[1])));
+    const X = (s) => s / st.len * W, Y = (v) => H / 2 - v / top * (H / 2 - 4);
+    c.clearRect(0, 0, W, H);
+    c.lineWidth = 1; c.strokeStyle = "#4a5266"; c.beginPath(); c.moveTo(0, H / 2); c.lineTo(W, H / 2); c.stroke();
+    const line = (pts, colour) => {
+      for (let i = 1; i < pts.length; i++) {
+        c.strokeStyle = colour || (pts[i][1] > 0 ? "#ff7a6e" : "#74e08f");
+        c.beginPath(); c.moveTo(X(pts[i - 1][0]), Y(pts[i - 1][1])); c.lineTo(X(pts[i][0]), Y(pts[i][1])); c.stroke();
+      }
+    };
+    c.lineWidth = 2; line(old, "#566078"); c.lineWidth = 4; line(now);
+    c.fillStyle = "#9aa3b5"; c.font = "18px system-ui,sans-serif"; c.fillText("±" + top.toFixed(1) + " s", 2, 18);
+  }
   function render() {
     const on = autoShown(api());
     const btn = box.querySelector('[data-a="auto"]');
@@ -965,6 +1067,8 @@
     box.querySelector('[data-a="tag"]').textContent = "Hide tag: " + (st.hideTag ? "on" : "off");
     const d = box.querySelector(".d");
     d.textContent = st.delta == null ? "" : sg(st.delta);
+    if (st.pred != null) { const p = document.createElement("small"); p.textContent = "on course for " + fmt(st.pred); d.append(p); }
+    drawGaps();
     d.className = "d " + (st.delta == null ? "" : st.delta > 0 ? "up" : "down");
     box.querySelector(".dl").textContent = st.delta == null ? (st.bestAuto || st.bestMan ? "Drive a full lap of each to compare live" : "Do one lap on auto and one by hand") : st.deltaLabel;
     const A = st.bestAuto, M = st.bestMan;
@@ -975,7 +1079,12 @@
     }
     if (st.loss && st.loss.length) sum += "<br>Your last lap lost most at: " + st.loss.map((x) => x.km.toFixed(1) + " km (" + sg(x.lost) + ")").join(" · ");
     const sb = db.best[st.cid] || {};
-    if (sb.man || sb.auto) sum += "<br>Saved for this circuit: you " + fmt(sb.man && sb.man.time) + " · auto " + fmt(sb.auto && sb.auto.time);
+    const more = (x, y) => x && (!y || x.time < y.time - 0.0005); // older bests, from before whole laps were kept
+    if (st.brakeGap && st.brakeGap.length) sum += "<br>Braking against auto: " + st.brakeGap.map((x) => x.km.toFixed(1) + " km, " + Math.abs(x.by) + " m " + (x.by < 0 ? "early" : "late")).join(" · ");
+    const q = lapStats(st.cid);
+    if (q.ideal) sum += "<br>Your best sectors add up to " + fmt(q.ideal);
+    if (q.avg) sum += "<br>Last " + q.of + " clean laps: average " + fmt(q.avg) + ", ±" + q.spread.toFixed(2) + " s";
+    if (more(sb.man, M) || more(sb.auto, A)) sum += "<br>Saved for this circuit: you " + fmt(sb.man && sb.man.time) + " · auto " + fmt(sb.auto && sb.auto.time);
     box.querySelector(".sum").innerHTML = sum;
     let cid = ""; try { cid = api().S.c.id; } catch {}
     if (cid) loadRecord(cid);
