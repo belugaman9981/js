@@ -1,5 +1,5 @@
 // Browser GP Lap Lab: reads the game's own window.__apx hooks.
-// Copy lap also downloads the public top-10 lap recordings from browsergp.com. Nothing is sent anywhere else.
+// It also downloads the public all-time board for the circuit, and Copy lap the public top-10 lap recordings, from browsergp.com. Nothing is sent anywhere else.
 (() => {
   if (window.__lapLab) return;
   window.__lapLab = true;
@@ -30,6 +30,7 @@
   #lapLab th{font-weight:400;color:#9aa3b5;text-align:right}#lapLab td{text-align:right;padding:1px 0}
   #lapLab th:first-child,#lapLab td:first-child,#lapLab th:nth-child(2),#lapLab td:nth-child(2){text-align:left}
   #lapLab .sum{margin:6px 0 4px;color:#cfd5e3}
+  #lapLab .rec{color:#9fc4ff;white-space:pre-line;margin-bottom:4px;user-select:text}
   #lapLab .note{color:#e8c46a;min-height:14px}
   #lapLab .dbg{color:#6f778a;font-size:10px;margin-top:4px}
   #lapLab.min .b{display:none}`;
@@ -49,8 +50,8 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.8.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button></div>
-  <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.8.1</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button></div>
+  <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><div class="rec"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
 
@@ -171,6 +172,31 @@
   const recs = () => { try { return JSON.parse(localStorage.getItem(RKEY)) || {}; } catch { return {}; } };
 
   const get = (url) => fetch(url, { signal: AbortSignal.timeout(6000) }); // give up if the server doesn't answer
+
+  // The circuit's all-time record. The game shares its time, sectors and setup, but not a recording,
+  // so it can't be copied: it's shown to compare with the lap being copied. Asked for again after 10 minutes.
+  const wr = {};
+  async function loadRecord(cid) {
+    const w = wr[cid] = wr[cid] || { at: 0 };
+    if (Date.now() - w.at < 6e5) return;
+    w.at = Date.now();
+    try {
+      const b = await (await get("/api/board?" + new URLSearchParams({ circuit: cid }))).json();
+      const l = b.laps.filter((x) => x.time > 0).sort((x, y) => x.time - y.time)[0], i = l && l.info || {};
+      w.lap = l ? { handle: String(l.handle), time: l.time, sec: Array.isArray(i.s) && i.s.length === 3 && i.s.every((t) => t > 0) ? i.s : null, setup: setupCode(i.setup) } : null;
+    } catch { w.at = Date.now() - 54e4; } // no answer: try again in a minute
+  }
+  function recordText(cid) {
+    const w = wr[cid] && wr[cid].lap; if (!w) return "";
+    const out = ["Track record: " + w.handle + " " + fmt(w.time)];
+    if (w.sec) out.push("S1 " + fmt(w.sec[0]) + " · S2 " + fmt(w.sec[1]) + " · S3 " + fmt(w.sec[2]));
+    if (w.setup) out.push("Setup " + w.setup);
+    const c = st.copy && !st.learn && st.cp && st.cp.D.c.id === cid && st.cp.src;
+    if (c) out.push("Copying " + (c.handle || "your own best") + " " + fmt(c.time) + (c.time - w.time > 0.0005 ? ": best recording, " + (c.time - w.time).toFixed(3) + " s off the record" : ": that's the record"));
+    const l = st.cid === cid && st.laps.find((x) => x.kind === "auto");
+    if (l) out.push("Bot's last lap against the record: " + sg(l.time - w.time) + (w.sec && l.sec ? " (" + [0, 1, 2].map((i) => "S" + (i + 1) + " " + (l.sec[i] == null ? "–" : sg(l.sec[i] - w.sec[i]))).join(", ") + ")" : ""));
+    return out.join("\n");
+  }
 
   // Laps available for this circuit, quickest first: today's public top 10, one kept from an earlier day, or your own best.
   async function findLaps(D) {
@@ -689,6 +715,7 @@
       cp.fast = cp.exact = true; cp.next = exactDriver(l, D);
       if (!cp.drive || !live(api()) || api().state === "grid" || Math.abs(D.car.vx) < 5) nextPlan(cp);
       const q = buildLine(lap, D.T); cp.ref = { ts: q.ts, tt: q.tt, time: lap.time, who: lap.handle + "'s" };
+      cp.src = lap;
       st.note = "Copying " + lap.handle + "'s exact line (" + fmt(lap.time) + "). Use Rolling start in the pause menu for a full battery.";
       await setupTip(cp, lap, D);
       return;
@@ -714,6 +741,7 @@
       return;
     }
     const who = name(rec);
+    cp.src = rec;
     st.note = "Copying " + who + " lap (" + fmt(rec.time) + "). Use Rolling start in the pause menu for a full battery.";
     if (!rec.handle) return;
     await setupTip(cp, rec, D);
@@ -903,7 +931,7 @@
     st.offAt = car.grassWheels === 4 ? st.offAt || now : 0;
     const wideTooLong = !!st.offAt && (!(st.cp && st.cp.exact) || now - st.offAt > 1000);
     if (bot && st.copy && !st.learn && !autoOn() && st.cp.fast && (wideTooLong || st.note === STUCK)) {
-      st.cp.fast = false; st.cp.next = st.cp.safe; // the fast plan went wrong: use the calm one from here
+      st.cp.fast = false; st.cp.src = null; st.cp.next = st.cp.safe; // the fast plan went wrong: use the calm one from here
       st.note = "The " + (st.cp.exact ? "exact copy" : "fast plan") + " left the road at " + (s / 1000).toFixed(1) + " km, so the calm one takes over.";
     }
     if (st.cp && st.cp.next && st.cp.next === st.cp.safe && Math.abs(car.vx) < 20) nextPlan(st.cp);
@@ -949,6 +977,10 @@
     const sb = db.best[st.cid] || {};
     if (sb.man || sb.auto) sum += "<br>Saved for this circuit: you " + fmt(sb.man && sb.man.time) + " · auto " + fmt(sb.auto && sb.auto.time);
     box.querySelector(".sum").innerHTML = sum;
+    let cid = ""; try { cid = api().S.c.id; } catch {}
+    if (cid) loadRecord(cid);
+    const rt = cid ? recordText(cid) : "", re = box.querySelector(".rec");
+    if (re.textContent !== rt) re.textContent = rt; // left alone while unchanged, so the setup code can be selected
     const rows = st.laps.map((r) => `<tr><td>${r.n}</td><td>${who(r)}</td><td>${fmt(r.time)}</td>${[0, 1, 2].map((i) => `<td>${r.sec ? fmt(r.sec[i]) : "–"}</td>`).join("")}</tr>`).join("");
     box.querySelector("table").innerHTML = `<tr><th>Lap</th><th></th><th>Time</th><th>S1</th><th>S2</th><th>S3</th></tr>` + rows;
     box.querySelector(".note").textContent = st.note || (st.laps.some((r) => r.kind === "manual" && !r.clean) ? "You* = lap with a reset or off-track, not used for comparing" : "");
