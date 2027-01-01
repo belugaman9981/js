@@ -49,7 +49,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b>Lap Lab v1.7.3</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="tag">Hide tag: on</button></div>
+  box.innerHTML = `<div class="h"><b>Lap Lab v1.8.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="sum"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -85,21 +85,28 @@
       if (st.pilot) { st.pilot = false; st.note = ""; }
       else if (account() !== COUNTED_ACCOUNT) st.note = "Counted auto only works on the account \"" + COUNTED_ACCOUNT + "\".";
       else if (permit(a) && hiddenOk()) {
-        st.pilot = true; st.copy = false;
+        st.pilot = true; st.copy = st.learn = false;
         if (autoOn() || st.want) setAuto(a, false);
         st.note = "Counted auto is on: laps are recorded like your own.";
         announce(a);
       }
     }
     if (b.dataset.a === "copy") {
-      if (st.copy) { st.copy = false; st.note = ""; }
+      if (st.copy && !st.learn) { st.copy = false; st.note = ""; }
       else if (!a) st.note = "The game hasn't loaded yet. Try again in a moment.";
       else if (account() !== COUNTED_ACCOUNT) st.note = "Copy lap only works on the account \"" + COUNTED_ACCOUNT + "\".";
       else if (permit(a) && hiddenOk()) {
-        st.copy = true; st.pilot = false; st.cp = null; st.note = "Copy lap is on. It takes over when you're on track.";
+        st.copy = true; st.learn = st.pilot = false; st.cp = null; st.note = "Copy lap is on. It takes over when you're on track.";
         if (autoOn() || st.want) setAuto(a, false);
         announce(a);
       }
+    }
+    if (b.dataset.a === "learn") {
+      if (st.learn) { st.learn = st.copy = false; st.note = "Learning stopped. Press Copy lap to drive what it learned."; }
+      else if (!a || !live(a) && a.state !== "pause") st.note = "Start a solo time trial first, then press Learn.";
+      else if (inRoom(a)) st.note = "Learning only works in solo sessions.";
+      else if (autoOn() || st.want) { setAuto(a, false); st.note = "Auto drive is now off. Press Learn again."; }
+      else { st.learn = st.copy = true; st.pilot = false; st.cp = null; if (a.state === "pause") prepareCopy(a.S); }
     }
     if (b.dataset.a === "tag") { st.hideTag = !st.hideTag; db.hideTag = st.hideTag; save(db); applyTag(); }
     if (b.dataset.a === "exp") {
@@ -113,7 +120,7 @@
     if (b.dataset.a === "auto") {
       if (!a) st.note = "The game hasn't loaded yet. Try again in a moment.";
       else if (autoShown(a)) { setAuto(a, false); st.note = ""; }
-      else if (permit(a)) { st.pilot = st.copy = false; setAuto(a, true); st.note = live(a) ? "" : "Auto drive is ready: it takes over on the grid."; announce(a); }
+      else if (permit(a)) { st.pilot = st.copy = st.learn = false; setAuto(a, true); st.note = live(a) ? "" : "Auto drive is ready: it takes over on the grid."; announce(a); }
     }
     b.blur();
   });
@@ -384,6 +391,19 @@
     };
   }
 
+  // Fills in positions, directions, bends and accelerations of a path from its sideways offsets and speeds.
+  function shapePath(L, T) {
+    const N = T.N, mod = (q) => ((q % N) + N) % N;
+    for (let i = 0; i < N; i++) { L.x[i] = T.x[i] + T.nx[i] * L.d[i]; L.z[i] = T.z[i] + T.nz[i] * L.d[i]; }
+    for (let i = 0; i < N; i++) {
+      const a = mod(i - 2), b = mod(i + 2), len = Math.hypot(L.x[b] - L.x[a], L.z[b] - L.z[a]);
+      let q = Math.atan2(L.x[b] - L.x[i], L.z[b] - L.z[i]) - Math.atan2(L.x[i] - L.x[a], L.z[i] - L.z[a]); q -= 2 * Math.PI * Math.round(q / 2 / Math.PI);
+      L.psi[i] = Math.atan2(L.x[b] - L.x[a], L.z[b] - L.z[a]); L.kap[i] = 2 * q / len; L.acc[i] = L.v[i] * (L.v[b] - L.v[a]) / len;
+      L.sg[i] = Math.sign(Math.cos(L.psi[i]) * T.nx[i] - Math.sin(L.psi[i]) * T.nz[i]);
+    }
+    return L;
+  }
+
   // ---- Exact copy: follow a recording's real path, including where it runs past the road edge ----
   // Needs the recording's speed and pedals as well as its positions. Returns null if the recording is damaged.
   function exactLine(rec, T) {
@@ -411,14 +431,7 @@
       L.d[i] = curve(P[Math.max(0, k - 1)][1], P[k][1], P[k + 1][1], P[Math.min(n - 1, k + 2)][1], f);
       L.v[i] = mix(rec.v, 20); L.steer[i] = mix(rec.steer, 1000); L.thr[i] = mix(rec.thr, 20); L.brk[i] = mix(rec.brk, 2); L.tm[i] = (k + f) * dt;
     }
-    for (let i = 0; i < N; i++) { L.x[i] = T.x[i] + T.nx[i] * L.d[i]; L.z[i] = T.z[i] + T.nz[i] * L.d[i]; }
-    for (let i = 0; i < N; i++) {
-      const a = mod(i - 2), b = mod(i + 2), len = Math.hypot(L.x[b] - L.x[a], L.z[b] - L.z[a]);
-      let q = Math.atan2(L.x[b] - L.x[i], L.z[b] - L.z[i]) - Math.atan2(L.x[i] - L.x[a], L.z[i] - L.z[a]); q -= 2 * Math.PI * Math.round(q / 2 / Math.PI);
-      L.psi[i] = Math.atan2(L.x[b] - L.x[a], L.z[b] - L.z[a]); L.kap[i] = 2 * q / len; L.acc[i] = L.v[i] * (L.v[b] - L.v[a]) / len;
-      L.sg[i] = Math.sign(Math.cos(L.psi[i]) * T.nx[i] - Math.sin(L.psi[i]) * T.nz[i]);
-    }
-    return L;
+    return shapePath(L, T);
   }
 
   // The same kind of path from a learned line: sideways offsets d and target speeds V, held to what the engine can reach.
@@ -430,19 +443,13 @@
       const a = mod(i - 1), u = L.v[a], c = Math.sqrt(u * u + 2 * Math.hypot(L.x[i] - L.x[a], L.z[i] - L.z[a]) * Math.max(0, Math.min(15, 620 / u) - 0.0009 * u * u));
       if (c < L.v[i]) { L.v[i] = c; L.thr[i] = 1; } else if (r) L.thr[i] = 0;
     }
-    for (let i = 0; i < N; i++) {
-      const a = mod(i - 2), b = mod(i + 2), len = Math.hypot(L.x[b] - L.x[a], L.z[b] - L.z[a]);
-      let q = Math.atan2(L.x[b] - L.x[i], L.z[b] - L.z[i]) - Math.atan2(L.x[i] - L.x[a], L.z[i] - L.z[a]); q -= 2 * Math.PI * Math.round(q / 2 / Math.PI);
-      L.psi[i] = Math.atan2(L.x[b] - L.x[a], L.z[b] - L.z[a]); L.kap[i] = 2 * q / len; L.acc[i] = L.v[i] * (L.v[b] - L.v[a]) / len;
-      L.sg[i] = Math.sign(Math.cos(L.psi[i]) * T.nx[i] - Math.sin(L.psi[i]) * T.nz[i]);
-    }
-    return L;
+    return shapePath(L, T);
   }
 
   // Tuned offline on one Silverstone recording, over three-lap runs with and without ABS and traction control.
   // The braking look-ahead (values 15 and 26, in seconds) was then shortened on Spa, where the bot braked too early.
   const EX = [3.7475402969107123, 0.317469892582927, 0.057971, 2.55214698572963, 0.75457, 10.552, 0.39786959160586594, 6.540196845871821, 1.285, 2.6735, 0.01952893501409418, 5.932046942930728, 0.62308, 4.5801654857778, 0.027174346069372173, 0.06, 0.009566296202317127, 0.1394, 0.09532777929907953, 14.755382408430675, 0.5585847985309722, 0.10985599114145597, 2.6935059940510784, 0.013826, 0, 0.0039133, 0.04, 0, 0.37313];
-  function exactDriver(L, D, K = EX) {
+  function exactDriver(L, D, K = EX, tune = null) { // tune: speed and timing changes from learning, per track point
     const T = D.T, N = T.N, c = D.car, H = D.tc.H || 0.002, raw = D.tc.raw, car = raw.vehicle, m = Math.abs;
     const cl = (x, a, b) => Math.max(a, Math.min(b, x)), mod = (x) => ((x % N) + N) % N, wr = (a) => a - 2 * Math.PI * Math.round(a / 2 / Math.PI);
     const at = (a, q) => { const i = Math.floor(q), f = q - i; return a[mod(i)] * (1 - f) + a[mod(i + 1)] * f; };
@@ -470,13 +477,13 @@
       if (m(steer) < lock * 0.7) lock = Math.min(1, lock + H * 2);
       steer = cl(steer, -lock, lock);
       // speed: the recorded speed, nudged to stay level with the recorded lap
-      const gap = t >= 0 && c.s > 20 && c.s < T.len - 40 ? cl(t - at(L.tm, s), -1, 1) : 0, z = s + u * K[26];
-      const want = at(L.v, z) * at(ease, z) * (1 + cl(gap * K[16], -0.03, 0.03)), cmd = at(L.acc, s + u * K[15]) + K[13] * (want - c.vx), drag = 1.5 + 0.0015 * v * v;
+      const gap = t >= 0 && c.s > 20 && c.s < T.len - 40 && !tune ? cl(t - at(L.tm, s), -1, 1) : 0, ld = tune ? tune.lead[here] : 0, z = s + u * (K[26] + ld);
+      const want = at(L.v, z) * at(ease, z) * (tune ? at(tune.sp, z) : 1) * (1 + cl(gap * K[16], -0.03, 0.03)), cmd = at(L.acc, s + u * (K[15] + ld)) + K[13] * (want - c.vx), drag = 1.5 + 0.0015 * v * v;
       const front = cl(1 - (slipF - K[9]) * K[10], 0.15, 1);
       let gas = 0, brake = 0;
       if (cmd < -drag) brake = cl((-cmd - drag) / (K[19] + K[25] * v * v), 0, 1) * front; else gas = cl((cmd + drag) / Math.min(11, 600 / v), 0, 1);
-      if ((want - c.vx > 0.5 && v > 60) || (at(L.thr, s + u * 0.03) > 0.93 && want - c.vx > -K[21])) gas = 1;
-      if (at(L.brk, s + u * 0.02) > 0.6 && c.vx > want - K[22]) { brake = Math.max(brake, K[23] * front); gas = 0; }
+      if ((want - c.vx > 0.5 && v > 60) || (at(L.thr, s + u * (0.03 + ld)) > 0.93 && want - c.vx > -(tune && v > 60 ? 6 : K[21]))) gas = 1;
+      if (at(L.brk, s + u * (0.02 + ld)) > 0.6 && c.vx > want - K[22]) { brake = Math.max(brake, K[23] * front); gas = 0; }
       gas *= cl(1 - (slipR - K[11]) * K[12], 0, 1);
       if (brake > 0) { abs = skid > K[17] ? Math.max(0.05, abs - (skid - K[17]) * 180 * H) : Math.min(1, abs + 7.09 * (1 - skid / K[17]) * H); brake *= abs; }
       else abs = Math.min(1, abs + H * 8);
@@ -501,11 +508,157 @@
     };
   }
 
+  // ---- Learn: the bot practises, changes how it takes each corner, and keeps whatever is quicker ----
+  // Every corner has four things to learn: [brake timing (s, minus = later), corner speed (share), exit timing (s, plus = earlier gas), line shift (m)].
+  // Each run changes one of them per corner. Every sixth run drives the best lap so far unchanged, to check it still holds.
+  // A run always ends 150 m before the finish line, so practice never sets a lap time.
+  const LKEY = "lapLab.learn", STOP = 150;
+  const learned = () => { try { return JSON.parse(localStorage.getItem(LKEY)) || {}; } catch { return {}; } };
+  const keepLearned = (key, e) => { const all = learned(); all[key] = e; try { localStorage.setItem(LKEY, JSON.stringify(all)); return true; } catch { return false; } };
+  const learnKey = (D) => D.c.id + " " + setupCode(D.lapSetup); // each setup learns on its own
+  const GENE = { step: [0.025, 0.015, 0.04, 0.35], lo: [-0.14, -0.12, -0.1, -1.5], hi: [0.25, 0.12, 0.3, 1.5] };
+
+  // Splits a line into corners: each slow point, from just before the braking to the end of the next straight.
+  function findCorners(v, T) {
+    const end = T.N - Math.round(STOP / T.ds), back = Math.round(40 / T.ds), out = [];
+    let up = true, hi = 0, lo = 0, from = 0;
+    for (let i = 1; i < end; i++) {
+      if (up) { if (v[i] > v[hi]) hi = i; else if (v[i] < v[hi] * 0.96) { up = false; lo = i; const b = Math.max(0, hi - back); if (out.length) out[out.length - 1].b = b; from = out.length ? b : 0; } }
+      else if (v[i] < v[lo]) lo = i;
+      else if (v[i] > v[lo] * 1.04) { up = true; hi = i; out.push({ a: from, m: lo, b: end }); }
+    }
+    return out;
+  }
+
+  // A driver for a base line with one set of corner changes applied.
+  function learnedDriver(line, corners, genes, D) {
+    const T = D.T, N = T.N, arr = () => new Float32Array(N), L = {};
+    for (const k of ["d", "v", "thr", "brk"]) L[k] = Float32Array.from(line[k]);
+    for (const k of ["tm", "x", "z", "psi", "kap", "acc", "sg", "steer"]) L[k] = arr();
+    const sp = arr().fill(1), lead = arr(), half = 80 / T.ds;
+    corners.forEach((c, n) => {
+      const [brk, pace, exit, shift] = genes[n];
+      let top = 0; for (let i = c.a; i < c.b; i++) top = Math.max(top, line.v[i]);
+      for (let i = c.a; i < c.b; i++) {
+        const f = Math.max(0, Math.min(1, (i - c.m + 5) / 10));
+        lead[i] = brk * (1 - f) + exit * f;
+        sp[i] = 1 + pace * Math.max(0, Math.min(1, (top - line.v[i]) / Math.max(1, top - line.v[c.m])));
+      }
+      if (shift) for (let j = -Math.floor(half); j <= half; j++) {
+        const i = (c.m + j + N) % N, room = Math.max(Math.abs(line.d[i]), T.halfW - 0.3);
+        L.d[i] = Math.max(-room, Math.min(room, L.d[i] + shift * Math.cos(j / half * Math.PI / 2) ** 2));
+      }
+    });
+    return exactDriver(shapePath(L, T), D, EX, { sp, lead });
+  }
+
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function rollingStart(a) {
+    const press = (k) => { for (const t of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(t, { key: k, code: k, bubbles: true })); };
+    for (let i = 0; i < 25 && a.state !== "pause"; i++) { if (a.state === "drive" || a.state === "grid") press("Escape"); await wait(300); }
+    if (!st.learn || a.state !== "pause") return false;
+    const b = [...document.querySelectorAll("button")].find((x) => x.offsetParent && /^rolling start/i.test(x.textContent.trim()));
+    if (b) b.click();
+    return !!b;
+  }
+
+  function makeLearner(D, e) {
+    const T = D.T, c = D.car, H = D.tc.H || 0.002, cid = D.c.id, key = learnKey(D), end = T.len - STOP;
+    const corners = findCorners(e.line.v, T), n = corners.length;
+    if (!n) return null;
+    if (!e.genes || e.genes.length !== n) { e.genes = corners.map(() => [0, 0, 0, 0]); e.base = corners.map(() => null); e.best = null; e.runs = 0; }
+    if (!e.step || e.step.length !== n) e.step = corners.map((_, i) => GENE.step.map((s, g) => g === 0 || (g === 3 && i % 2) ? -s : s)); // the sign is the direction to try next
+    e.fail = e.fail || [];
+    let run = null, drive = null, over = true;
+    const copy = (x) => JSON.parse(JSON.stringify(x));
+    function begin() {
+      const check = e.runs % 6 === 0 || e.base.some((t) => t == null), genes = copy(e.genes), pick = [];
+      if (!check) genes.forEach((g, i) => { const k = pick[i] = (e.runs + i) % 4; g[k] = Math.max(Math.min(GENE.lo[k], g[k]), Math.min(GENE.hi[k], g[k] + e.step[i][k])); });
+      run = { check, genes, pick, t: 0, on: false, at: 0, from: 0, time: [], bad: corners.map(() => false), off: 0, slow: 0, ps: c.s };
+      drive = learnedDriver(e.line, corners, genes, D); over = false;
+    }
+    function finish(done) {
+      over = true; e.runs++;
+      const r = run;
+      if (r.check) {
+        const clean = done && !r.bad.includes(true);
+        if (!clean && e.best) e.genes = copy(e.best.genes); // start again from the best lap, but make the corner that went wrong safer
+        corners.forEach((_, i) => {
+          if (r.bad[i]) { // each failure in a row backs off more
+            const k = e.fail[i] = Math.min(3, (e.fail[i] || 0) + 1), g = e.genes[i];
+            g[0] = Math.min(GENE.hi[0], g[0] + 0.02 * k); g[1] = Math.max(-0.35, g[1] - 0.02 * k); g[2] *= 0.5; g[3] *= 0.5;
+          } else if (r.time[i] != null) e.fail[i] = 0;
+          e.base[i] = r.time[i] == null || r.bad[i] ? null : r.time[i];
+        });
+        if (clean) {
+          const total = r.time.reduce((a, b) => a + b, 0);
+          if (e.first == null) e.first = total;
+          if (!e.best || total < e.best.total) e.best = { total, genes: copy(e.genes), base: copy(e.base) };
+          else if (total > e.best.total + 0.1) { e.genes = copy(e.best.genes); e.base = copy(e.best.base); } // the changes didn't work together: go back
+        } else if (e.best) e.best = { total: 1e9, genes: copy(e.genes), base: copy(e.best.base) }; // the best lap wasn't repeatable: it has to prove itself again
+      } else r.pick.forEach((k, i) => {
+        if (r.time[i] == null && !r.bad[i]) return; // never got there
+        const s = e.step[i];
+        if (!r.bad[i] && r.time[i] < e.base[i] - 0.004) { e.genes[i][k] = r.genes[i][k]; e.base[i] = r.time[i]; s[k] = Math.sign(s[k]) * Math.min(GENE.step[k] * 2, Math.abs(s[k]) * 1.4); }
+        else { s[k] *= -0.6; if (Math.abs(s[k]) < GENE.step[k] * 0.15) s[k] = Math.sign(s[k]) * GENE.step[k] * 0.5; }
+      });
+      const saved = keepLearned(key, e);
+      st.note = "Learning " + cid + ": " + e.runs + " runs. " + (e.best && e.best.total < 1e9 ? "Quickest checked run is " + (e.first - e.best.total).toFixed(2) + " s better than the first clean one." : "Still looking for a clean run.") + (saved ? "" : " (Couldn't save: browser storage is full.)");
+      const a = api();
+      setTimeout(async () => { if (st.learn && !(await rollingStart(a)) && st.learn) { st.learn = st.copy = false; st.note = "Learning stopped: it needs a solo session with Rolling start in the pause menu."; } }, 0);
+    }
+    const hold = (W) => ({ assists: W.assists, help: null, stop: false, left: false, right: false, accel: false, brake: false, steer: 1e-6, accelAxis: 0, brakeAxis: c.vx > 2 ? 0.8 : 0 });
+    return (W) => {
+      if (st.cp && st.cp.run) { st.cp.run = false; begin(); }
+      if (over) return hold(W);
+      const r = run, o = drive(W);
+      if (!r.on) { if (r.ps > T.len * 0.75 && c.s < T.len * 0.25) r.on = true; r.ps = c.s; return o; }
+      r.t += H;
+      const k = corners[r.at];
+      if (c.grassWheels === 4) { r.off += H; if (r.off > 0.02) r.bad[r.at] = true; }
+      r.slow = c.vx < 4 ? r.slow + H : 0;
+      if (r.slow > 1 || Math.abs(c.d) > T.halfW + 8 || r.t > 400) { r.bad[r.at] = true; finish(false); return hold(W); }
+      if (c.s >= Math.min(end, k.b * T.ds)) {
+        r.time[r.at] = r.t - r.from; r.from = r.t; r.off = 0;
+        if (++r.at >= n) { finish(true); return hold(W); }
+      }
+      return o;
+    };
+  }
+
+  // What was learned for this circuit, if it was with the setup that's on the car now.
+  function learnedFor(D) {
+    const e = learned()[learnKey(D)];
+    return e && e.line && e.line.v.length === D.T.N && sameSetup(e.setup, D.lapSetup) ? e : null;
+  }
+  const round = (a, k) => Array.from(a, (x) => Math.round(x * k) / k);
+  async function prepareLearning(D, cp) {
+    let e = learnedFor(D);
+    if (!e) { // new setup: start from what was learned here with another one, if there is any
+      const all = learned(), old = Object.keys(all).filter((k) => k.startsWith(D.c.id + " ") && all[k].best && all[k].line.v.length === D.T.N).map((k) => all[k]).sort((x, y) => x.best.total - y.best.total)[0];
+      if (old) e = { setup: Array.from(D.lapSetup), line: old.line, genes: old.best.genes, base: old.best.base.map(() => null), best: null, runs: 0 };
+    }
+    if (!e) {
+      st.note = "Getting ready to learn. Loading a lap to start from...";
+      let L = null;
+      for (const lap of await findLaps(D)) { try { L = lap.handle && exactLine(lap, D.T); } catch {} if (L) break; }
+      if (!L) { let g = null; try { g = fastLine(D); } catch {} g = g || gripLine(D); if (!g.plan) planSpeed(g, D.T); L = paceLine(g.d, g.plan, D.T); }
+      e = { setup: Array.from(D.lapSetup), line: { d: round(L.d, 1000), v: round(L.v, 100), thr: round(L.thr, 100), brk: round(L.brk, 100) } };
+    }
+    if (st.cp !== cp || !st.learn) return;
+    const go = makeLearner(D, e);
+    if (!go) { st.learn = st.copy = false; st.note = "There are no corners to learn on this circuit."; return; }
+    cp.drive = go; cp.run = false;
+    st.note = "Learning " + D.c.id + (e.runs ? ": carrying on from run " + e.runs + "." : ".");
+    if (!(await rollingStart(api())) && st.learn) { st.learn = st.copy = false; st.note = "Learning needs a solo session with Rolling start in the pause menu. Start one, then press Learn again."; }
+  }
+
   // A new plan only takes over when the car is slow or at the start line, never in the middle of a corner.
   function nextPlan(cp) { if (cp && cp.next) { cp.drive = cp.next; cp.next = null; } }
 
   async function prepareCopy(D) {
     const cp = st.cp = { D, drive: null };
+    if (st.learn) { if (D.line && D.line.d) { const g = gripLine(D); planSpeed(g, D.T); cp.drive = lapDriver(g, D); } return prepareLearning(D, cp); }
     // Recorded laps can be faster than any normal driving (some bounce off the walls), so each one is
     // planned within the tyres' limits, and the quickest plan wins: a recording or the game's racing line.
     let L = null, rec = null, top = null;
@@ -514,6 +667,9 @@
     let fast = null; try { fast = L && fastLine(D); } catch (e) { st.err = String((e && e.message) || e); }
     if (fast) { cp.safe = lapDriver(L, D); L = fast; if (!L.plan) planSpeed(L, D.T); cp.fast = true; }
     if (L) cp.drive = L.gains ? tunedDriver(L, D) : lapDriver(L, D); // start on the racing line right away, and look for laps meanwhile
+    const e = L && learnedFor(D), cs = e && e.best ? findCorners(e.line.v, D.T) : [];
+    const smart = cs.length > 0 && cs.length === e.best.genes.length;
+    if (smart) { cp.safe = cp.safe || cp.drive; cp.drive = learnedDriver(e.line, cs, e.best.genes, D); cp.fast = cp.exact = true; }
     st.note = L ? "Driving the fastest racing line. Looking for laps to compare..." : "Copy lap is on. Loading a lap to copy...";
     const laps = await findLaps(D);
     if (st.cp !== cp || !st.copy) return;
@@ -525,7 +681,7 @@
     }
     // An exact copy of a recorded lap beats every other plan. The calm plan stays ready in case it goes wrong.
     // (Not where a learned lap has its own tuned driver: that one is tested, a copy there is not.)
-    for (const lap of L && L.gains ? [] : laps) {
+    for (const lap of smart || (L && L.gains) ? [] : laps) {
       let l = null; try { l = lap.handle && exactLine(lap, D.T); } catch (e) { st.err = String((e && e.message) || e); }
       if (!l) continue;
       if (!cp.safe && L) cp.safe = lapDriver(L, D);
@@ -544,9 +700,10 @@
         : "No lap to copy on this circuit yet. Set a clean lap yourself, or try today's track.";
       return;
     }
-    if (rec) { cp.next = lapDriver(L, D); if (!cp.drive || !live(api()) || api().state === "grid" || Math.abs(D.car.vx) < 5) nextPlan(cp); }
+    if (rec && !smart) { cp.next = lapDriver(L, D); if (!cp.drive || !live(api()) || api().state === "grid" || Math.abs(D.car.vx) < 5) nextPlan(cp); }
     const name = (q) => q.handle ? q.handle + "'s" : "your own best";
     if (top) { const q = top === rec ? L : buildLine(top, D.T); cp.ref = { ts: q.ts, tt: q.tt, time: top.time, who: name(top) }; }
+    if (smart) { st.note = "Driving what it learned here in " + e.runs + " practice runs. Use Rolling start in the pause menu for a full battery."; return; }
     if (fast) {
       if (cp.fast) st.note = "Driving the " + (fast.learned ? "learned lap" : "fast plan") + " for this circuit and setup. Use Rolling start in the pause menu for a full battery.";
       return;
@@ -724,6 +881,7 @@
       st.note = "Turned off: not a private room you approved.";
     }
     syncAuto(a);
+    if (st.learn && inRoom(a)) { st.learn = st.copy = false; st.note = "Learning only works in solo sessions."; }
     if (st.copy && !allowed(a)) { st.copy = false; st.note = "Copy lap turned off: not a private room you approved."; }
     if (st.copy && live(a) && (!st.cp || st.cp.D !== D)) prepareCopy(D);
     if (live(a) && st.note.startsWith("Auto drive is ready")) st.note = "";
@@ -744,7 +902,7 @@
     // The exact copy may run off the road for a moment, like the lap it follows. The fast plan may not.
     st.offAt = car.grassWheels === 4 ? st.offAt || now : 0;
     const wideTooLong = !!st.offAt && (!(st.cp && st.cp.exact) || now - st.offAt > 1000);
-    if (bot && st.copy && !autoOn() && st.cp.fast && (wideTooLong || st.note === STUCK)) {
+    if (bot && st.copy && !st.learn && !autoOn() && st.cp.fast && (wideTooLong || st.note === STUCK)) {
       st.cp.fast = false; st.cp.next = st.cp.safe; // the fast plan went wrong: use the calm one from here
       st.note = "The " + (st.cp.exact ? "exact copy" : "fast plan") + " left the road at " + (s / 1000).toFixed(1) + " km, so the calm one takes over.";
     }
@@ -774,7 +932,8 @@
     const btn = box.querySelector('[data-a="auto"]');
     btn.textContent = "Auto drive: " + (on ? "on" : "off"); btn.classList.toggle("on", on);
     const pb = box.querySelector('[data-a="pilot"]'); pb.textContent = "Counted auto: " + (st.pilot ? "on" : "off"); pb.classList.toggle("on", st.pilot);
-    const cb = box.querySelector('[data-a="copy"]'); cb.textContent = "Copy lap: " + (st.copy ? "on" : "off"); cb.classList.toggle("on", !!st.copy);
+    const cb = box.querySelector('[data-a="copy"]'); cb.textContent = "Copy lap: " + (st.copy && !st.learn ? "on" : "off"); cb.classList.toggle("on", !!st.copy && !st.learn);
+    const lb = box.querySelector('[data-a="learn"]'); lb.textContent = "Learn: " + (st.learn ? "on" : "off"); lb.classList.toggle("on", !!st.learn);
     box.querySelector('[data-a="tag"]').textContent = "Hide tag: " + (st.hideTag ? "on" : "off");
     const d = box.querySelector(".d");
     d.textContent = st.delta == null ? "" : sg(st.delta);
