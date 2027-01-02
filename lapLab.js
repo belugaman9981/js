@@ -55,7 +55,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.10.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button><button data-a="coach" title="Counts you down to each braking point of the best auto lap, or your own best lap">Brake coach: off</button><button data-a="tracks">Tracks</button></div>
+  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.11.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button><button data-a="coach" title="Counts you down to each braking point of the best auto lap, or your own best lap">Brake coach: off</button><button data-a="tracks">Tracks</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="bk"></div><canvas class="g" width="592" height="88" title="Time gap around the lap. Above the line is slower, below is quicker. Faint: the lap before."></canvas><div class="sum"></div><div class="rec"></div><table class="laps"></table><table class="trk"></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -572,14 +572,18 @@
   }
 
   // ---- Learn: the bot practises, changes how it takes each corner, and keeps whatever is quicker ----
-  // Every corner has four things to learn: [brake timing (s, minus = later), corner speed (share), exit timing (s, plus = earlier gas), line shift (m)].
-  // Each run changes one of them per corner. Every sixth run drives the best lap so far unchanged, to check it still holds.
+  // Every corner has six things to learn: [brake timing (s, minus = later), corner speed (share), exit timing (s, plus = earlier gas),
+  // and how far to move the line (m) at the slowest point, on the way in and on the way out].
+  // Each run changes one of them per corner, mostly the ones that have been paying off there. Every so often a run drives
+  // the best lap so far unchanged, to check it still holds.
   // A run always ends 150 m before the finish line, so practice never sets a lap time.
   const LKEY = "lapLab.learn", STOP = 150;
   const learned = () => { try { return JSON.parse(localStorage.getItem(LKEY)) || {}; } catch { return {}; } };
   const keepLearned = (key, e) => { const all = learned(); all[key] = e; try { localStorage.setItem(LKEY, JSON.stringify(all)); return true; } catch { return false; } };
   const learnKey = (D) => D.c.id + " " + setupCode(D.lapSetup); // each setup learns on its own
-  const GENE = { step: [0.025, 0.015, 0.04, 0.35], lo: [-0.14, -0.12, -0.1, -1.5], hi: [0.25, 0.12, 0.3, 1.5] };
+  const GENE = { step: [0.025, 0.015, 0.04, 0.35, 0.35, 0.35], lo: [-0.22, -0.15, -0.16, -1.8, -1.8, -1.8], hi: [0.25, 0.15, 0.36, 1.8, 1.8, 1.8] };
+  const GN = GENE.step.length;
+  const widen = (genes) => genes.map((g) => g.concat(new Array(Math.max(0, GN - g.length)).fill(0))); // from before there were six
 
   // Splits a line into corners: each slow point, from just before the braking to the end of the next straight.
   function findCorners(v, T) {
@@ -600,16 +604,16 @@
     for (const k of ["tm", "x", "z", "psi", "kap", "acc", "sg", "steer"]) L[k] = arr();
     const sp = arr().fill(1), lead = arr(), half = 80 / T.ds;
     corners.forEach((c, n) => {
-      const [brk, pace, exit, shift] = genes[n];
+      const [brk, pace, exit, shift, into = 0, out = 0] = genes[n];
       let top = 0; for (let i = c.a; i < c.b; i++) top = Math.max(top, line.v[i]);
       for (let i = c.a; i < c.b; i++) {
         const f = Math.max(0, Math.min(1, (i - c.m + 5) / 10));
         lead[i] = brk * (1 - f) + exit * f;
         sp[i] = 1 + pace * Math.max(0, Math.min(1, (top - line.v[i]) / Math.max(1, top - line.v[c.m])));
       }
-      if (shift) for (let j = -Math.floor(half); j <= half; j++) {
-        const i = (c.m + j + N) % N, room = Math.max(Math.abs(line.d[i]), T.halfW - 0.3);
-        L.d[i] = Math.max(-room, Math.min(room, L.d[i] + shift * Math.cos(j / half * Math.PI / 2) ** 2));
+      for (const [by, mid] of [[shift, 0], [into, -60], [out, 60]]) if (by) for (let j = -Math.floor(half); j <= half; j++) {
+        const i = (c.m + Math.round(mid / T.ds) + j + N) % N, room = Math.max(Math.abs(line.d[i]), T.halfW - 0.3);
+        L.d[i] = Math.max(-room, Math.min(room, L.d[i] + by * Math.cos(j / half * Math.PI / 2) ** 2));
       }
     });
     return exactDriver(shapePath(L, T), D, EX, { sp, lead });
@@ -629,14 +633,25 @@
     const T = D.T, c = D.car, H = D.tc.H || 0.002, cid = D.c.id, key = learnKey(D), end = T.len - STOP;
     const corners = findCorners(e.line.v, T), n = corners.length;
     if (!n) return null;
-    if (!e.genes || e.genes.length !== n) { e.genes = corners.map(() => [0, 0, 0, 0]); e.base = corners.map(() => null); e.best = null; e.runs = 0; }
-    if (!e.step || e.step.length !== n) e.step = corners.map((_, i) => GENE.step.map((s, g) => g === 0 || (g === 3 && i % 2) ? -s : s)); // the sign is the direction to try next
+    if (!e.genes || e.genes.length !== n) { e.genes = corners.map(() => new Array(GN).fill(0)); e.base = corners.map(() => null); e.best = null; e.runs = 0; }
+    e.genes = widen(e.genes); if (e.best) e.best.genes = widen(e.best.genes);
+    const first = (i) => GENE.step.map((x, g) => g === 0 || (g > 2 && i % 2) ? -x : x); // the sign is the direction to try next
+    e.step = corners.map((_, i) => { const q = e.step && e.step.length === n ? e.step[i] : []; return q.concat(first(i).slice(q.length)); });
+    // how much each change has been winning lately, in seconds: what to try next is drawn from this
+    if (!e.pay || e.pay.length !== n || e.pay[0].length !== GN) e.pay = corners.map(() => new Array(GN).fill(0.03));
+    e.since = e.since || 0; e.won = e.won || 0;
     e.fail = e.fail || [];
     let run = null, drive = null, over = true;
     const copy = (x) => JSON.parse(JSON.stringify(x));
     function begin() {
-      const check = e.runs % 6 === 0 || e.base.some((t) => t == null), genes = copy(e.genes), pick = [];
-      if (!check) genes.forEach((g, i) => { const k = pick[i] = (e.runs + i) % 4; g[k] = Math.max(Math.min(GENE.lo[k], g[k]), Math.min(GENE.hi[k], g[k] + e.step[i][k])); });
+      const check = e.since >= 9 || e.won >= Math.max(4, n * 0.6) || e.base.some((t) => t == null), genes = copy(e.genes), pick = [];
+      if (!check) genes.forEach((g, i) => {
+        const w = e.pay[i].map((x) => x + 0.005);
+        let r = Math.random() * w.reduce((a, b) => a + b, 0), k = 0; while (k < GN - 1 && (r -= w[k]) > 0) k++;
+        const go = () => Math.max(Math.min(GENE.lo[k], g[k]), Math.min(Math.max(GENE.hi[k], g[k]), g[k] + e.step[i][k]));
+        if (Math.abs(go() - g[k]) < Math.abs(e.step[i][k]) * 0.3) e.step[i][k] *= -1; // already at the limit: try the other way
+        pick[i] = k; g[k] = go();
+      });
       run = { check, genes, pick, t: 0, on: false, at: 0, from: 0, time: [], bad: corners.map(() => false), off: 0, slow: 0, ps: c.s };
       drive = learnedDriver(e.line, corners, genes, D); over = false;
     }
@@ -644,27 +659,37 @@
       over = true; e.runs++;
       const r = run;
       if (r.check) {
+        e.since = e.won = 0;
         const clean = done && !r.bad.includes(true);
-        if (!clean && e.best) e.genes = copy(e.best.genes); // start again from the best lap, but make the corner that went wrong safer
+        const same = (i) => e.best && e.genes[i].every((g, q) => g === e.best.genes[i][q]), proven = e.best && corners.every((_, i) => same(i));
+        const back = (i) => { if (i < 0 || !e.best || same(i)) return false; e.genes[i] = copy(e.best.genes[i]); e.step[i] = e.step[i].map((x) => x * 0.6); return true; };
+        const total = clean ? r.time.reduce((a, b) => a + b, 0) : null;
+        if (clean && e.first == null) e.first = total;
+        if (clean && (!e.best || total < e.best.total)) e.best = { total, genes: copy(e.genes), base: r.time.slice() };
+        else if (clean && !proven) corners.forEach((_, i) => { if (r.time[i] > e.best.base[i] + 0.01) back(i); }); // undo only the corners that got slower
+        else if (!clean && proven) e.best = { total: 1e9, genes: copy(e.genes), base: copy(e.best.base) }; // the best lap wasn't repeatable: it has to prove itself again
         corners.forEach((_, i) => {
-          if (r.bad[i]) { // each failure in a row backs off more
-            const k = e.fail[i] = Math.min(3, (e.fail[i] || 0) + 1), g = e.genes[i];
-            g[0] = Math.min(GENE.hi[0], g[0] + 0.02 * k); g[1] = Math.max(-0.35, g[1] - 0.02 * k); g[2] *= 0.5; g[3] *= 0.5;
+          if (r.bad[i]) { // undo what was new in this corner, or else in the one before it; if nothing was, make it safer
+            const k = e.fail[i] = Math.min(3, (e.fail[i] || 0) + 1);
+            if (!(e.best && e.best.total < 1e9 && (back(i) | (k > 1 && back(i - 1))))) {
+              const g = e.genes[i];
+              g[0] = Math.min(GENE.hi[0], g[0] + 0.02 * k); g[1] = Math.max(-0.35, g[1] - 0.02 * k); for (let q = 2; q < GN; q++) g[q] *= 0.5;
+            }
           } else if (r.time[i] != null) e.fail[i] = 0;
-          e.base[i] = r.time[i] == null || r.bad[i] ? null : r.time[i];
+          // a corner that was put back, or spoiled by a mistake just before it, is compared with its time on the best lap
+          const known = e.best && e.best.total < 1e9 ? e.best.base[i] : null;
+          e.base[i] = r.time[i] == null || r.bad[i] || r.bad[i - 1] || (known != null && same(i)) ? known : r.time[i];
         });
-        if (clean) {
-          const total = r.time.reduce((a, b) => a + b, 0);
-          if (e.first == null) e.first = total;
-          if (!e.best || total < e.best.total) e.best = { total, genes: copy(e.genes), base: copy(e.base) };
-          else if (total > e.best.total + 0.1) { e.genes = copy(e.best.genes); e.base = copy(e.best.base); } // the changes didn't work together: go back
-        } else if (e.best) e.best = { total: 1e9, genes: copy(e.genes), base: copy(e.best.base) }; // the best lap wasn't repeatable: it has to prove itself again
-      } else r.pick.forEach((k, i) => {
-        if (r.time[i] == null && !r.bad[i]) return; // never got there
-        const s = e.step[i];
-        if (!r.bad[i] && r.time[i] < e.base[i] - 0.004) { e.genes[i][k] = r.genes[i][k]; e.base[i] = r.time[i]; s[k] = Math.sign(s[k]) * Math.min(GENE.step[k] * 2, Math.abs(s[k]) * 1.4); }
-        else { s[k] *= -0.6; if (Math.abs(s[k]) < GENE.step[k] * 0.15) s[k] = Math.sign(s[k]) * GENE.step[k] * 0.5; }
-      });
+      } else {
+        e.since++;
+        r.pick.forEach((k, i) => {
+          if (r.time[i] == null && !r.bad[i] || r.bad[i - 1]) return; // never got there, or arrived off line: says nothing about this change
+          const s = e.step[i], won = r.bad[i] ? 0 : Math.max(0, e.base[i] - r.time[i]);
+          e.pay[i][k] = +(e.pay[i][k] * 0.65 + Math.min(0.15, won) * 0.35).toFixed(5);
+          if (won > 0.003) { e.won++; e.genes[i][k] = r.genes[i][k]; e.base[i] = r.time[i]; s[k] = Math.sign(s[k]) * Math.min(GENE.step[k] * 2, Math.abs(s[k]) * 1.4); }
+          else { s[k] *= -0.6; if (Math.abs(s[k]) < GENE.step[k] * 0.15) s[k] = Math.sign(s[k]) * GENE.step[k] * 0.6; }
+        });
+      }
       const saved = keepLearned(key, e);
       st.note = "Learning " + cid + ": " + e.runs + " runs. " + (e.best && e.best.total < 1e9 ? "Quickest checked run is " + (e.first - e.best.total).toFixed(2) + " s better than the first clean one." : "Still looking for a clean run.") + (saved ? "" : " (Couldn't save: browser storage is full.)");
       const a = api();
