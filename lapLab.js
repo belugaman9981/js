@@ -22,6 +22,9 @@
   #lapLab .h{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
   #lapLab .h b{flex:1;font-size:13px;cursor:move;user-select:none;touch-action:none}
   #lapLab .g{display:block;width:100%;height:44px;margin-bottom:4px}
+  #lapLab .bk{display:none;font-size:16px;height:24px;font-variant-numeric:tabular-nums;color:#9aa3b5}#lapLab .bk.near{color:#e8c46a}#lapLab .bk.now{color:#ff7a6e;font-weight:700}
+  #lapLab .trk{display:none;margin-top:6px}
+  #lapLab .trk td:nth-child(2),#lapLab .trk th:nth-child(2){text-align:right}
   #lapLab .d small{font-size:12px;color:#9aa3b5;margin-left:8px}
   #lapLab button{background:#232836;color:#eee;border:1px solid #3b4254;border-radius:5px;padding:3px 8px;font:inherit;cursor:pointer}
   #lapLab button.on{background:#1f6f3d;border-color:#2f9d58}
@@ -52,8 +55,8 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.9.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button></div>
-  <div class="b"><div class="d"></div><div class="dl"></div><canvas class="g" width="592" height="88" title="Time gap around the lap. Above the line is slower, below is quicker. Faint: the lap before."></canvas><div class="sum"></div><div class="rec"></div><table></table><div class="note"></div><div class="dbg"></div></div>`;
+  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.10.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button><button data-a="coach" title="Counts you down to each braking point of the best auto lap, or your own best lap">Brake coach: off</button><button data-a="tracks">Tracks</button></div>
+  <div class="b"><div class="d"></div><div class="dl"></div><div class="bk"></div><canvas class="g" width="592" height="88" title="Time gap around the lap. Above the line is slower, below is quicker. Faint: the lap before."></canvas><div class="sum"></div><div class="rec"></div><table class="laps"></table><table class="trk"></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
 
@@ -141,6 +144,8 @@
       else { st.learn = st.copy = true; st.pilot = false; st.cp = null; if (a.state === "pause") prepareCopy(a.S); }
     }
     if (b.dataset.a === "tag") { st.hideTag = !st.hideTag; db.hideTag = st.hideTag; save(db); applyTag(); }
+    if (b.dataset.a === "coach") { db.coach = !db.coach; save(db); st.cue = null; if (db.coach) beep(660, 0.06); }
+    if (b.dataset.a === "tracks") { st.tracks = !st.tracks; st.trkKey = ""; }
     if (b.dataset.a === "exp") {
       const head = "date,circuit,who,clean,time,s1,s2,s3,driver,setup,game_counted,off_track_s,steer_movement,steer_reversals_per_s,full_throttle_share,braking_points,brake_point_change_m";
       const rows = db.log.map((r) => [new Date(r.at).toISOString(), r.circuit, r.kind, r.clean ? 1 : 0, r.time.toFixed(3), ...(r.sec || [null, null, null]).map((x) => x == null ? "" : x.toFixed(3)),
@@ -214,6 +219,7 @@
     try {
       const b = await (await get("/api/board?" + new URLSearchParams({ circuit: cid }))).json();
       const l = b.laps.filter((x) => x.time > 0).sort((x, y) => x.time - y.time)[0], i = l && l.info || {};
+      w.all = b.laps.filter((x) => x.time > 0).map((x) => ({ handle: String(x.handle), time: x.time }));
       w.lap = l ? { handle: String(l.handle), time: l.time, sec: Array.isArray(i.s) && i.s.length === 3 && i.s.every((t) => t > 0) ? i.s : null, setup: setupCode(i.setup) } : null;
     } catch { w.at = Date.now() - 54e4; } // no answer: try again in a minute
   }
@@ -875,12 +881,71 @@
     return r && r.time > 0 && r.len === Math.round(len) && Array.isArray(r.ts) && Array.isArray(r.tt) && r.ts.length > 10 && r.ts.length === r.tt.length ? r : null;
   }
 
+  // Brake coach: counts you down to each braking point while you drive by hand, in solo sessions only.
+  let sound = null;
+  function beep(hz, len) {
+    try {
+      sound = sound || new AudioContext();
+      if (sound.state === "suspended") sound.resume();
+      const o = sound.createOscillator(), g = sound.createGain(), t = sound.currentTime;
+      o.frequency.value = hz; g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
+      o.connect(g).connect(sound.destination); o.start(t); o.stop(t + len);
+    } catch {}
+  }
+  // Braking points of the lap to follow. Dabs within 60 m of each other are one braking zone.
+  function brakePoints() {
+    const r = [st.bestAuto, st.bestMan].find((x) => x && x.brakes && x.brakes.length);
+    if (!r) return null;
+    if (st.zones && st.zones.r === r) return st.zones;
+    const at = [];
+    for (const b of r.brakes.slice().sort((x, y) => x - y)) if (!at.length || b - at[at.length - 1].last > 60) at.push({ s: b, last: b }); else at[at.length - 1].last = b;
+    return st.zones = { r, at: at.map((x) => x.s) };
+  }
+  function coach(car, L, now) {
+    const z = brakePoints(); if (!z) { st.cue = null; return; }
+    const was = st.cue, s = car.s;
+    // stay with a point until just past it, then look for the next one
+    if (was && was.z === z && was.hit) { if (now < was.hit + 500) return; }
+    let at = null, gap = 1e9;
+    for (const p of z.at) { const g = (((p - s) % L) + L) % L; if (g < gap) { gap = g; at = p; } }
+    const same = was && was.z === z && !was.hit;
+    // it was just ahead, and now it's just behind: brake
+    if (same && was.gap < 40 && (((s - was.at) % L) + L) % L < 40) { was.hit = now; was.gap = 0; beep(1320, 0.16); return; }
+    const c = st.cue = same && was.at === at ? was : { z, at, step: 0, hit: 0 };
+    c.gap = gap;
+    const t = gap / Math.max(1, car.vx), step = car.vx < 15 ? 0 : t < 0.5 ? 2 : t < 1 ? 1 : 0;
+    if (step > c.step) { c.step = step; beep(660, 0.07); }
+  }
+
+  const esc = (t) => String(t).replace(/[&<>"]/g, (x) => "&#" + x.charCodeAt(0) + ";");
+  // Every circuit you have a time on.
+  function trackTable() {
+    const el = box.querySelector(".trk"), key = st.tracks ? st.n + " " + st.cid : "";
+    el.style.display = st.tracks ? "table" : ""; box.querySelector(".laps").style.display = st.tracks ? "none" : "";
+    if (!st.tracks || st.trkKey === key) return;
+    st.trkKey = key;
+    const laps = {}; for (const r of db.log) laps[r.circuit] = (laps[r.circuit] || 0) + 1;
+    const rows = Object.keys(db.best).sort().map((id) => {
+      const m = db.best[id].man, a = db.best[id].auto;
+      return `<tr><td>${esc(id)}</td><td>${fmt(m && m.time)}</td><td>${fmt(a && a.time)}</td><td>${m && a ? sg(m.time - a.time) : "–"}</td><td>${laps[id] || 0}</td></tr>`;
+    }).join("");
+    el.innerHTML = "<tr><th>Track</th><th>You</th><th>Auto</th><th>Gap</th><th>Laps</th></tr>" + (rows || '<tr><td colspan="5">No saved times yet</td></tr>');
+  }
+
+  // The slowest lap on the public board that still beats your best hand-driven one.
+  function nextRival(cid, mine) {
+    const all = wr[cid] && wr[cid].all; if (!all || !mine) return null;
+    const me = account();
+    return all.filter((l) => l.time < mine - 0.0005 && l.handle !== me).sort((x, y) => y.time - x.time)[0] || null;
+  }
+
   // Your clean hand-driven laps here: the best sectors added up, and how even the last ten were.
   function lapStats(cid) {
     if (st.stats && st.stats.cid === cid && st.stats.n === st.n) return st.stats;
     const mine = db.log.filter((r) => r.circuit === cid && r.kind === "manual" && r.clean && r.time > 0);
     const split = mine.filter((r) => Array.isArray(r.sec) && r.sec.length === 3 && r.sec.every((t) => t > 0));
     const q = { cid, n: st.n, laps: mine.length, ideal: null, avg: null, spread: null };
+    if (mine.length > 1) q.gain = mine[0].time - Math.min(...mine.map((r) => r.time));
     if (split.length > 1) q.ideal = [0, 1, 2].reduce((t, i) => t + Math.min(...split.map((r) => r.sec[i])), 0);
     const last = mine.slice(-10).map((r) => r.time);
     if (last.length > 2) {
@@ -946,6 +1011,11 @@
     db.log.push({ at: Date.now(), circuit: cid, kind, clean, time, sec, mode, setup: setupCode(D.lapSetup), counted, ...traceRow(st.tr, mode, cid) });
     if (db.log.length > 500) db.log.splice(0, db.log.length - 500);
     const slot = kind === "auto" ? "auto" : clean ? "man" : null;
+    if (st.note.startsWith("New best")) st.note = "";
+    if (slot === "man") {
+      const p = db.best[cid] && db.best[cid].man;
+      if (p && time < p.time) st.note = "New best: " + fmt(time) + ", " + (p.time - time).toFixed(3) + " s quicker than before!";
+    }
     if (slot) {
       const b = db.best[cid] = db.best[cid] || {};
       if (!b[slot] || time < b[slot].time) b[slot] = { time, sec, at: Date.now() };
@@ -996,7 +1066,7 @@
     let cid = st.cid; try { cid = D.c.id; } catch {}
     if (cid !== st.cid) { // new circuit: don't compare with laps from the last one
       st.cid = cid; st.bestAuto = st.bestMan = st.lastMan = st.delta = null; st.laps = []; st.loss = [];
-      st.prevS = st.lapStart = null; st.pred = null; st.gaps = []; st.ghostLine = []; st.brakeGap = [];
+      st.prevS = st.lapStart = null; st.pred = null; st.gaps = []; st.ghostLine = []; st.brakeGap = []; st.cue = null;
       st.bestAuto = keptTrace(cid, "auto", L); st.bestMan = keptTrace(cid, "man", L);
     }
     if (bot && !autoOn() && !a.after) {
@@ -1019,6 +1089,7 @@
       startLap(now);
     }
     st.prevS = s;
+    if (db.coach && !auto && !inRoom(a) && !a.after) { st.cueAt = now; coach(car, L, now); } else st.cue = null;
     if (st.lapStart == null) return;
     if (auto) st.sawAuto = true; else st.sawManual = true;
     if (st.modes) st.modes[!auto ? "hand" : autoOn() ? "auto drive" : st.pilot ? "counted auto" : st.cp.fast ? st.cp.exact ? "copy exact" : "copy fast" : "copy calm"] = 1;
@@ -1057,6 +1128,14 @@
     c.lineWidth = 2; line(old, "#566078"); c.lineWidth = 4; line(now);
     c.fillStyle = "#9aa3b5"; c.font = "18px system-ui,sans-serif"; c.fillText("±" + top.toFixed(1) + " s", 2, 18);
   }
+  function showCue() {
+    const el = box.querySelector(".bk"), a = api(), c = a && a.state === "drive" && performance.now() - (st.cueAt || 0) < 500 ? st.cue : null;
+    const cb = box.querySelector('[data-a="coach"]'); cb.textContent = "Brake coach: " + (db.coach ? "on" : "off"); cb.classList.toggle("on", !!db.coach);
+    box.querySelector('[data-a="tracks"]').classList.toggle("on", !!st.tracks);
+    el.style.display = db.coach ? "block" : "";
+    el.className = "bk" + (c ? c.hit ? " now" : c.step ? " near" : "" : "");
+    el.textContent = c ? c.hit ? "BRAKE" : "Brake in " + Math.round(c.gap / 5) * 5 + " m" : db.coach && !brakePoints() ? "Do a lap on auto to get braking points" : "";
+  }
   function render() {
     const on = autoShown(api());
     const btn = box.querySelector('[data-a="auto"]');
@@ -1068,7 +1147,7 @@
     const d = box.querySelector(".d");
     d.textContent = st.delta == null ? "" : sg(st.delta);
     if (st.pred != null) { const p = document.createElement("small"); p.textContent = "on course for " + fmt(st.pred); d.append(p); }
-    drawGaps();
+    drawGaps(); trackTable(); showCue();
     d.className = "d " + (st.delta == null ? "" : st.delta > 0 ? "up" : "down");
     box.querySelector(".dl").textContent = st.delta == null ? (st.bestAuto || st.bestMan ? "Drive a full lap of each to compare live" : "Do one lap on auto and one by hand") : st.deltaLabel;
     const A = st.bestAuto, M = st.bestMan;
@@ -1079,11 +1158,14 @@
     }
     if (st.loss && st.loss.length) sum += "<br>Your last lap lost most at: " + st.loss.map((x) => x.km.toFixed(1) + " km (" + sg(x.lost) + ")").join(" · ");
     const sb = db.best[st.cid] || {};
+    const mine = Math.min(M ? M.time : Infinity, sb.man ? sb.man.time : Infinity), rival = mine < Infinity && nextRival(st.cid, mine);
+    if (rival) sum += "<br>Next to beat: " + esc(rival.handle) + " " + fmt(rival.time) + " (" + (mine - rival.time).toFixed(3) + " s away)";
     const more = (x, y) => x && (!y || x.time < y.time - 0.0005); // older bests, from before whole laps were kept
     if (st.brakeGap && st.brakeGap.length) sum += "<br>Braking against auto: " + st.brakeGap.map((x) => x.km.toFixed(1) + " km, " + Math.abs(x.by) + " m " + (x.by < 0 ? "early" : "late")).join(" · ");
     const q = lapStats(st.cid);
     if (q.ideal) sum += "<br>Your best sectors add up to " + fmt(q.ideal);
     if (q.avg) sum += "<br>Last " + q.of + " clean laps: average " + fmt(q.avg) + ", ±" + q.spread.toFixed(2) + " s";
+    if (q.gain > 0.0005) sum += "<br>" + q.laps + " clean laps here, " + q.gain.toFixed(2) + " s quicker than the first one logged";
     if (more(sb.man, M) || more(sb.auto, A)) sum += "<br>Saved for this circuit: you " + fmt(sb.man && sb.man.time) + " · auto " + fmt(sb.auto && sb.auto.time);
     box.querySelector(".sum").innerHTML = sum;
     let cid = ""; try { cid = api().S.c.id; } catch {}
@@ -1091,7 +1173,7 @@
     const rt = cid ? recordText(cid) : "", re = box.querySelector(".rec");
     if (re.textContent !== rt) re.textContent = rt; // left alone while unchanged, so the setup code can be selected
     const rows = st.laps.map((r) => `<tr><td>${r.n}</td><td>${who(r)}</td><td>${fmt(r.time)}</td>${[0, 1, 2].map((i) => `<td>${r.sec ? fmt(r.sec[i]) : "–"}</td>`).join("")}</tr>`).join("");
-    box.querySelector("table").innerHTML = `<tr><th>Lap</th><th></th><th>Time</th><th>S1</th><th>S2</th><th>S3</th></tr>` + rows;
+    box.querySelector(".laps").innerHTML = `<tr><th>Lap</th><th></th><th>Time</th><th>S1</th><th>S2</th><th>S3</th></tr>` + rows;
     box.querySelector(".note").textContent = st.note || (st.laps.some((r) => r.kind === "manual" && !r.clean) ? "You* = lap with a reset or off-track, not used for comparing" : "");
   }
   setInterval(render, 120);
