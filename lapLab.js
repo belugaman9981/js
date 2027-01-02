@@ -55,7 +55,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.11.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button><button data-a="coach" title="Counts you down to each braking point of the best auto lap, or your own best lap">Brake coach: off</button><button data-a="tracks">Tracks</button></div>
+  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.11.1</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button><button data-a="coach" title="Counts you down to each braking point of the best auto lap, or your own best lap">Brake coach: off</button><button data-a="tracks">Tracks</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="bk"></div><canvas class="g" width="592" height="88" title="Time gap around the lap. Above the line is slower, below is quicker. Faint: the lap before."></canvas><div class="sum"></div><div class="rec"></div><table class="laps"></table><table class="trk"></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -659,9 +659,9 @@
       over = true; e.runs++;
       const r = run;
       if (r.check) {
-        e.since = e.won = 0;
         const clean = done && !r.bad.includes(true);
         const same = (i) => e.best && e.genes[i].every((g, q) => g === e.best.genes[i][q]), proven = e.best && corners.every((_, i) => same(i));
+        e.won = 0; e.since = clean || proven ? 0 : 9; // something new went wrong: fix it and check again right away, so the rest gets confirmed
         const back = (i) => { if (i < 0 || !e.best || same(i)) return false; e.genes[i] = copy(e.best.genes[i]); e.step[i] = e.step[i].map((x) => x * 0.6); return true; };
         const total = clean ? r.time.reduce((a, b) => a + b, 0) : null;
         if (clean && e.first == null) e.first = total;
