@@ -55,7 +55,7 @@
 
   const box = document.createElement("div");
   box.id = "lapLab";
-  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.11.1</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button><button data-a="coach" title="Counts you down to each braking point of the best auto lap, or your own best lap">Brake coach: off</button><button data-a="tracks">Tracks</button></div>
+  box.innerHTML = `<div class="h"><b title="Drag to move. Double-click to put it back.">Lap Lab v1.12.0</b><button data-a="exp">Export</button><button data-a="min">–</button></div><div class="h"><button data-a="auto">Auto drive: off</button><button data-a="pilot">Counted auto: off</button><button data-a="copy">Copy lap: off</button><button data-a="learn">Learn: off</button><button data-a="tag">Hide tag: on</button><button data-a="chase" title="While you drive: your gap to the quickest recorded lap of this track, and its braking points for Brake coach">Chase: off</button><button data-a="coach" title="Counts you down to each braking point of the lap you're chasing, the best auto lap, or your own best">Brake coach: off</button><button data-a="tracks">Tracks</button></div>
   <div class="b"><div class="d"></div><div class="dl"></div><div class="bk"></div><canvas class="g" width="592" height="88" title="Time gap around the lap. Above the line is slower, below is quicker. Faint: the lap before."></canvas><div class="sum"></div><div class="rec"></div><table class="laps"></table><table class="trk"></table><div class="note"></div><div class="dbg"></div></div>`;
   document.body.append(box);
   box.addEventListener("keydown", (e) => e.stopPropagation());
@@ -145,6 +145,11 @@
     }
     if (b.dataset.a === "tag") { st.hideTag = !st.hideTag; db.hideTag = st.hideTag; save(db); applyTag(); }
     if (b.dataset.a === "coach") { db.coach = !db.coach; save(db); st.cue = null; if (db.coach) beep(660, 0.06); }
+    if (b.dataset.a === "chase") {
+      db.chase = !db.chase; st.chase = st.cue = null; st.gaps = []; st.ghostLine = [];
+      if (db.chase && !db.coach) { db.coach = true; beep(660, 0.06); }
+      save(db);
+    }
     if (b.dataset.a === "tracks") { st.tracks = !st.tracks; st.trkKey = ""; }
     if (b.dataset.a === "exp") {
       const head = "date,circuit,who,clean,time,s1,s2,s3,driver,setup,game_counted,off_track_s,steer_movement,steer_reversals_per_s,full_throttle_share,braking_points,brake_point_change_m";
@@ -219,7 +224,7 @@
     try {
       const b = await (await get("/api/board?" + new URLSearchParams({ circuit: cid }))).json();
       const l = b.laps.filter((x) => x.time > 0).sort((x, y) => x.time - y.time)[0], i = l && l.info || {};
-      w.all = b.laps.filter((x) => x.time > 0).map((x) => ({ handle: String(x.handle), time: x.time }));
+      w.all = b.laps.filter((x) => x.time > 0).map((x) => ({ handle: String(x.handle), time: x.time, setup: setupCode((x.info || {}).setup) }));
       w.lap = l ? { handle: String(l.handle), time: l.time, sec: Array.isArray(i.s) && i.s.length === 3 && i.s.every((t) => t > 0) ? i.s : null, setup: setupCode(i.setup) } : null;
     } catch { w.at = Date.now() - 54e4; } // no answer: try again in a minute
   }
@@ -906,6 +911,35 @@
     return r && r.time > 0 && r.len === Math.round(len) && Array.isArray(r.ts) && Array.isArray(r.tt) && r.ts.length > 10 && r.ts.length === r.tt.length ? r : null;
   }
 
+  // Chase: the quickest recorded lap of this circuit, to drive against by hand. Only shows things: it never touches the controls.
+  async function loadChase(D, cid) {
+    const c = st.chase = { cid, len: D.T.len, ref: null, busy: true };
+    for (const lap of (await findLaps(D)).filter((l) => l.handle)) {
+      let l = null; try { l = buildLine(lap, D.T); } catch {}
+      if (l) { c.ref = { ...brakeZones(l.ts, l.tt), ts: l.ts, tt: l.tt, time: lap.time, who: lap.handle }; break; }
+    }
+    c.busy = false;
+  }
+  const chasing = () => db.chase && st.chase && st.chase.cid === st.cid ? st.chase.ref : null;
+  // Where a recorded lap braked, and the slowest it went after each one. Slowing harder than air drag alone is braking.
+  // A zone lasts until the car picks up speed again, and starts where it first came off full pace. Small lifts are left out.
+  function brakeZones(ts, tt) {
+    const n = ts.length, v = [], acc = [], zones = [];
+    for (let i = 0; i < n; i++) { const a = Math.max(0, i - 4), b = Math.min(n - 1, i + 4); v.push((ts[b] - ts[a]) / ((tt[b] - tt[a]) || 1)); }
+    for (let i = 0; i < n; i++) { const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2); acc.push((v[b] - v[a]) / ((tt[b] - tt[a]) || 1)); }
+    let q = null;
+    for (let i = 0; i < n; i++) {
+      if (q && v[i] > q.low * 1.03) q = null;
+      if (!q && acc[i] < -5.5 - 0.0016 * v[i] * v[i]) {
+        let k = i; while (k > 0 && acc[k - 1] < -3 && ts[i] - ts[k - 1] < 150) k--;
+        zones.push(q = { s: Math.round(ts[k]), from: v[k], low: v[i] });
+      }
+      if (q) q.low = Math.min(q.low, v[i]);
+    }
+    const keep = zones.filter((z) => z.low < z.from * 0.93);
+    return { brakes: keep.map((z) => z.s), slow: keep.map((z) => Math.round(z.low * 3.6)) };
+  }
+
   // Brake coach: counts you down to each braking point while you drive by hand, in solo sessions only.
   let sound = null;
   function beep(hz, len) {
@@ -919,7 +953,7 @@
   }
   // Braking points of the lap to follow. Dabs within 60 m of each other are one braking zone.
   function brakePoints() {
-    const r = [st.bestAuto, st.bestMan].find((x) => x && x.brakes && x.brakes.length);
+    const r = [chasing(), st.bestAuto, st.bestMan].find((x) => x && x.brakes && x.brakes.length);
     if (!r) return null;
     if (st.zones && st.zones.r === r) return st.zones;
     const at = [];
@@ -1049,8 +1083,10 @@
     st.laps.unshift(rec); st.laps.length = Math.min(st.laps.length, 8);
     if (kind === "auto") { if (!st.bestAuto || time < st.bestAuto.time) { st.bestAuto = rec; keepTrace(cid, "auto", rec, D.T.len); } }
     else if (clean) { st.lastMan = rec; if (!st.bestMan || time < st.bestMan.time) { st.bestMan = rec; keepTrace(cid, "man", rec, D.T.len); } }
-    st.loss = st.lastMan && st.bestAuto ? losses(st.lastMan, st.bestAuto, D.T.len) : [];
-    st.brakeGap = st.lastMan && st.bestAuto ? brakeGaps(st.lastMan.brakes, st.bestAuto.brakes) : [];
+    const foe = chasing() || st.bestAuto;
+    st.foe = foe ? foe.who || "auto" : "";
+    st.loss = st.lastMan && foe ? losses(st.lastMan, foe, D.T.len) : [];
+    st.brakeGap = st.lastMan && foe ? brakeGaps(st.lastMan.brakes, foe.brakes) : [];
     const c = st.copy && kind === "auto" && st.cp && st.cp.ref;
     if (c) st.note = "Copied lap: " + fmt(time) + ", " + sg(time - c.time) + " s against " + c.who + " lap (" + fmt(c.time) + ").";
   }
@@ -1114,6 +1150,7 @@
       startLap(now);
     }
     st.prevS = s;
+    if (db.chase && !auto && (!st.chase || st.chase.cid !== cid || st.chase.len !== L)) loadChase(D, cid);
     if (db.coach && !auto && !inRoom(a) && !a.after) { st.cueAt = now; coach(car, L, now); } else st.cue = null;
     if (st.lapStart == null) return;
     if (auto) st.sawAuto = true; else st.sawManual = true;
@@ -1121,13 +1158,13 @@
     if (!auto) { try { if (a.lapClock.valid === false) st.invalid = true; } catch {} }
     const t = (now - st.lapStart) / 1000;
     if (!st.ts.length || s > st.ts[st.ts.length - 1]) { st.ts.push(s); st.tt.push(t); }
-    const cpRef = st.copy && bot && st.cp.ref, ref = cpRef || (auto ? st.bestMan : st.bestAuto);
+    const cpRef = st.copy && bot && st.cp.ref, chase = auto ? null : chasing(), ref = cpRef || chase || (auto ? st.bestMan : st.bestAuto);
     const r = ref ? refAt(ref, s) : null;
     st.delta = r == null ? null : t - r;
     st.pred = r == null ? null : ref.time + t - r; st.len = L;
     const g = st.gaps = st.gaps || [];
     if (r != null && (!g.length || s - g[g.length - 1][0] >= L / 300)) g.push([s, t - r]);
-    st.deltaLabel = cpRef ? "copy vs " + cpRef.who + " lap" : auto ? "auto vs your best" : "you vs best auto lap";
+    st.deltaLabel = cpRef ? "copy vs " + cpRef.who + " lap" : auto ? "auto vs your best" : chase ? "you vs " + chase.who + " (" + fmt(chase.time) + ")" : "you vs best auto lap";
   }
   requestAnimationFrame(tick);
 
@@ -1153,13 +1190,15 @@
     c.lineWidth = 2; line(old, "#566078"); c.lineWidth = 4; line(now);
     c.fillStyle = "#9aa3b5"; c.font = "18px system-ui,sans-serif"; c.fillText("±" + top.toFixed(1) + " s", 2, 18);
   }
+  const aim = (c) => { const r = c.z.r, i = r.slow ? r.brakes.indexOf(c.at) : -1; return i < 0 ? "" : " to " + r.slow[i] + " km/h"; };
   function showCue() {
+    const hb = box.querySelector('[data-a="chase"]'), ref = chasing(); hb.textContent = "Chase: " + (db.chase ? ref ? ref.who : "on" : "off"); hb.classList.toggle("on", !!db.chase);
     const el = box.querySelector(".bk"), a = api(), c = a && a.state === "drive" && performance.now() - (st.cueAt || 0) < 500 ? st.cue : null;
     const cb = box.querySelector('[data-a="coach"]'); cb.textContent = "Brake coach: " + (db.coach ? "on" : "off"); cb.classList.toggle("on", !!db.coach);
     box.querySelector('[data-a="tracks"]').classList.toggle("on", !!st.tracks);
     el.style.display = db.coach ? "block" : "";
     el.className = "bk" + (c ? c.hit ? " now" : c.step ? " near" : "" : "");
-    el.textContent = c ? c.hit ? "BRAKE" : "Brake in " + Math.round(c.gap / 5) * 5 + " m" : db.coach && !brakePoints() ? "Do a lap on auto to get braking points" : "";
+    el.textContent = c ? c.hit ? "BRAKE" + aim(c) : "Brake in " + Math.round(c.gap / 5) * 5 + " m" + aim(c) : db.coach && !brakePoints() ? "Do a lap on auto to get braking points" : "";
   }
   function render() {
     const on = autoShown(api());
@@ -1181,12 +1220,18 @@
       sum += " · gap " + sg(M.time - A.time);
       if (A.sec && M.sec) sum += "<br>Sector gaps (you − auto): " + [0, 1, 2].map((i) => "S" + (i + 1) + " " + sg(M.sec[i] - A.sec[i])).join("  ");
     }
-    if (st.loss && st.loss.length) sum += "<br>Your last lap lost most at: " + st.loss.map((x) => x.km.toFixed(1) + " km (" + sg(x.lost) + ")").join(" · ");
+    if (st.loss && st.loss.length) sum += "<br>Your last lap lost most to " + esc(st.foe) + " at: " + st.loss.map((x) => x.km.toFixed(1) + " km (" + sg(x.lost) + ")").join(" · ");
     const sb = db.best[st.cid] || {};
     const mine = Math.min(M ? M.time : Infinity, sb.man ? sb.man.time : Infinity), rival = mine < Infinity && nextRival(st.cid, mine);
     if (rival) sum += "<br>Next to beat: " + esc(rival.handle) + " " + fmt(rival.time) + " (" + (mine - rival.time).toFixed(3) + " s away)";
     const more = (x, y) => x && (!y || x.time < y.time - 0.0005); // older bests, from before whole laps were kept
-    if (st.brakeGap && st.brakeGap.length) sum += "<br>Braking against auto: " + st.brakeGap.map((x) => x.km.toFixed(1) + " km, " + Math.abs(x.by) + " m " + (x.by < 0 ? "early" : "late")).join(" · ");
+    if (st.brakeGap && st.brakeGap.length) sum += "<br>Braking against " + esc(st.foe) + ": " + st.brakeGap.map((x) => x.km.toFixed(1) + " km, " + Math.abs(x.by) + " m " + (x.by < 0 ? "early" : "late")).join(" · ");
+    if (db.chase) {
+      const r = chasing(), all = wr[st.cid] && wr[st.cid].all, e = r && all && all.find((x) => x.handle === r.who && x.setup);
+      let own = ""; try { own = setupCode(api().S.lapSetup); } catch {}
+      if (r) sum += "<br>Chasing " + esc(r.who) + " " + fmt(r.time) + (e ? e.setup === own ? ", and you have their setup on" : ". Their setup: " + esc(e.setup) + (own ? ", yours: " + esc(own) : "") : "");
+      else if (st.chase && st.chase.cid === st.cid && !st.chase.busy) sum += "<br>Nobody's lap is recorded for this track yet. Recordings come from the daily track's top 10.";
+    }
     const q = lapStats(st.cid);
     if (q.ideal) sum += "<br>Your best sectors add up to " + fmt(q.ideal);
     if (q.avg) sum += "<br>Last " + q.of + " clean laps: average " + fmt(q.avg) + ", ±" + q.spread.toFixed(2) + " s";
